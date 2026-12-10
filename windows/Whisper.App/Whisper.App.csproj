@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Whisper.App</RootNamespace>
+    <AssemblyName>Whisper</AssemblyName>
+    <ApplicationIcon>Assets\Whisper.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.2.0</Version>
+    <AssemblyTitle>Whisper</AssemblyTitle>
+    <Product>Whisper</Product>
+    <Description>原生桌面级「纯汉字混淆」端到端加密聊天助手</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Whisper.Core\Whisper.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="Assets\Whisper.ico" />
+  </ItemGroup>
+</Project>

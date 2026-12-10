@@ -1,0 +1,686 @@
+<Window x:Class="Whisper.App.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Whisper"
+        Width="604"
+        Height="492"
+        MinWidth="604"
+        MinHeight="492"
+        ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen"
+        Background="#131620"
+        Foreground="#EEF2FA"
+        FontFamily="Microsoft YaHei UI, Segoe UI">
+
+    <Window.Resources>
+        <Style x:Key="DarkButton" TargetType="Button">
+            <Setter Property="Background" Value="#252B3D" />
+            <Setter Property="Foreground" Value="#E6ECF8" />
+            <Setter Property="BorderBrush" Value="#343D56" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="11,5" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2F374E" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource DarkButton}">
+            <Setter Property="Background" Value="#2563EB" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="BorderBrush" Value="#3B82F6" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1D4ED8" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkTextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#0F121A" />
+            <Setter Property="Foreground" Value="#F1F5FD" />
+            <Setter Property="CaretBrush" Value="#60A5FA" />
+            <Setter Property="SelectionBrush" Value="#2563EB" />
+            <Setter Property="BorderBrush" Value="#2C344A" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="1" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkPasswordBox" TargetType="PasswordBox">
+            <Setter Property="Background" Value="#0F121A" />
+            <Setter Property="Foreground" Value="#F1F5FD" />
+            <Setter Property="CaretBrush" Value="#60A5FA" />
+            <Setter Property="SelectionBrush" Value="#2563EB" />
+            <Setter Property="BorderBrush" Value="#2C344A" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="1" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkCheckBox" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#E6ECF8" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border x:Name="Box"
+                                    Width="16"
+                                    Height="16"
+                                    CornerRadius="4"
+                                    Background="#0F121A"
+                                    BorderBrush="#3C4663"
+                                    BorderThickness="1.2"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="Tick"
+                                           Text="✓"
+                                           FontSize="11"
+                                           FontWeight="Bold"
+                                           Foreground="#FFFFFF"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Visibility="Collapsed" />
+                            </Border>
+                            <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="#2563EB" />
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#3B82F6" />
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkComboBox" TargetType="ComboBox">
+            <Setter Property="Background" Value="#1E2434" />
+            <Setter Property="Foreground" Value="#EDF2FA" />
+            <Setter Property="BorderBrush" Value="#343D56" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleBtn"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Focusable="False"
+                                          ClickMode="Press">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="#22283A"
+                                                BorderBrush="#343D56"
+                                                BorderThickness="1"
+                                                CornerRadius="7"
+                                                Padding="10,4">
+                                            <DockPanel LastChildFill="True">
+                                                <TextBlock DockPanel.Dock="Right"
+                                                           Text="▾"
+                                                           FontSize="10"
+                                                           Foreground="#9AA4BA"
+                                                           Margin="8,0,0,0"
+                                                           VerticalAlignment="Center" />
+                                                <ContentPresenter Content="{TemplateBinding Content}" />
+                                            </DockPanel>
+                                        </Border>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter IsHitTestVisible="False"
+                                              Margin="10,4,26,4"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              VerticalAlignment="Center" />
+                            <Popup IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   Placement="Bottom"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Fade">
+                                <Border MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="220"
+                                        Margin="0,4,0,0"
+                                        Background="#1B1F2E"
+                                        BorderBrush="#343D56"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="4">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter />
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="Foreground" Value="#E6ECF8" />
+                        <Setter Property="Padding" Value="8,5" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ComboBoxItem">
+                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsHighlighted" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#2563EB" />
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#1E3A6E" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="18,14,18,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="14" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header Bar -->
+        <DockPanel Grid.Row="0" LastChildFill="False">
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                <Image Source="pack://application:,,,/Assets/Whisper.ico"
+                       Width="34"
+                       Height="34"
+                       RenderOptions.BitmapScalingMode="HighQuality"
+                       Margin="0,0,10,0" />
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Whisper"
+                                   FontSize="16"
+                                   FontWeight="Bold"
+                                   Foreground="#F8FAFC" />
+                        <Border Background="#162F29"
+                                BorderBrush="#265B4C"
+                                BorderThickness="0.8"
+                                CornerRadius="9"
+                                Padding="8,1.5"
+                                Margin="8,0,0,0"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="● 已就绪"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#34D399" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Text="端到端加盐多口令汉字加密"
+                               FontSize="11.5"
+                               Foreground="#8D98B2"
+                               Margin="0,2,0,0" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Segmented Tab Pill -->
+            <Border DockPanel.Dock="Right"
+                    Background="#1B1F2E"
+                    BorderBrush="#2C344A"
+                    BorderThickness="1"
+                    CornerRadius="9"
+                    Padding="3"
+                    VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="TabBtn0"
+                            Content="⚙ 通用"
+                            Click="OnTabClick"
+                            Tag="0"
+                            Padding="11,5"
+                            FontSize="12"
+                            BorderThickness="0"
+                            Cursor="Hand" />
+                    <Button x:Name="TabBtn1"
+                            Content="🔑 口令分组"
+                            Click="OnTabClick"
+                            Tag="1"
+                            Padding="11,5"
+                            FontSize="12"
+                            BorderThickness="0"
+                            Cursor="Hand" />
+                    <Button x:Name="TabBtn2"
+                            Content="✨ 试炼场"
+                            Click="OnTabClick"
+                            Tag="2"
+                            Padding="11,5"
+                            FontSize="12"
+                            BorderThickness="0"
+                            Cursor="Hand" />
+                </StackPanel>
+            </Border>
+        </DockPanel>
+
+        <!-- Main Body -->
+        <Grid Grid.Row="2">
+            <!-- TAB 0: 通用 -->
+            <StackPanel x:Name="TabGeneralPanel" Visibility="Visible">
+                <!-- Inset Grouped Card -->
+                <Border Background="#1A1E2C"
+                        BorderBrush="#2A3145"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="14,6">
+                    <StackPanel>
+                        <!-- Row 1: Launch at Startup -->
+                        <DockPanel Margin="0,8" LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="8" Background="#16352C" Margin="0,0,12,0">
+                                    <TextBlock Text="⚡" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="开机自动启动" FontSize="13" FontWeight="SemiBold" Foreground="#F1F5FD" />
+                                    <TextBlock Text="登录 Windows 时静默驻留系统托盘，随时响应快捷键" FontSize="11" Foreground="#8892AC" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </StackPanel>
+                            <CheckBox x:Name="StartupCheckBox"
+                                      DockPanel.Dock="Right"
+                                      Style="{StaticResource DarkCheckBox}"
+                                      Content="启用"
+                                      Checked="OnStartupChanged"
+                                      Unchecked="OnStartupChanged"
+                                      VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <Border Height="1" Background="#252C3F" Margin="42,2,0,2" />
+
+                        <!-- Row 2: Profile Management -->
+                        <DockPanel Margin="0,8" LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="8" Background="#172E4E" Margin="0,0,12,0">
+                                    <TextBlock Text="🔑" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="口令分组管理" FontSize="13" FontWeight="SemiBold" Foreground="#F1F5FD" />
+                                    <TextBlock x:Name="GeneralGroupsSummaryText"
+                                               Text="已配置 1 个分组 · 默认首选「默认通用」"
+                                               FontSize="11"
+                                               Foreground="#8892AC"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                            </StackPanel>
+                            <Button DockPanel.Dock="Right"
+                                    Style="{StaticResource DarkButton}"
+                                    Content="管理分组 →"
+                                    Click="OnJumpToGroupsClick"
+                                    VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <Border Height="1" Background="#252C3F" Margin="42,2,0,2" />
+
+                        <!-- Row 3: Global HotKey -->
+                        <DockPanel Margin="0,8" LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="8" Background="#2A2049" Margin="0,0,12,0">
+                                    <TextBlock Text="⌨" FontSize="14" Foreground="#C4B5FD" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="全局触发快捷键" FontSize="13" FontWeight="SemiBold" Foreground="#F1F5FD" />
+                                    <TextBlock Text="选中明文原地替换加密，选中密文在上方弹出原文" FontSize="11" Foreground="#8892AC" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="HotKeyRecordButton"
+                                        Style="{StaticResource DarkButton}"
+                                        Content="Ctrl + Shift + E"
+                                        MinWidth="116"
+                                        Click="OnHotKeyRecordClick" />
+                                <Button Style="{StaticResource DarkButton}"
+                                        Content="重置"
+                                        Margin="6,0,0,0"
+                                        Click="OnHotKeyResetClick" />
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Open Borderless 2-Column Workflow Guide -->
+                <Grid Margin="4,18,4,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="1" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left: 发送加密 -->
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                        <DockPanel Margin="0,0,0,8" LastChildFill="False">
+                            <TextBlock DockPanel.Dock="Left" Text="📤 发送加密" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F6" />
+                            <Border DockPanel.Dock="Right" Background="#1D2335" CornerRadius="6" Padding="7,2">
+                                <TextBlock x:Name="GuideSendHotKeyBadge" Text="Ctrl + Shift + E" FontSize="10.5" Foreground="#94A3B8" />
+                            </Border>
+                        </DockPanel>
+                        <TextBlock FontSize="12" Foreground="#9CA7C0" TextWrapping="Wrap" LineHeight="21">
+                            <Run Text="① " Foreground="#60A5FA" FontWeight="Bold" />
+                            <Run Text="在微信输入框打字，可保留 @某人" />
+                            <LineBreak />
+                            <Run Text="② " Foreground="#60A5FA" FontWeight="Bold" />
+                            <Run Text="拖选或 Ctrl+A 全选后按下快捷键" />
+                            <LineBreak />
+                            <Run Text="③ " Foreground="#60A5FA" FontWeight="Bold" />
+                            <Run Text="选定分组即原地替换为端正汉字密文" />
+                        </TextBlock>
+                    </StackPanel>
+
+                    <Border Grid.Column="1" Background="#252C3F" Margin="0,4" />
+
+                    <!-- Right: 接收还原 -->
+                    <StackPanel Grid.Column="2" Margin="16,0,0,0">
+                        <DockPanel Margin="0,0,0,8" LastChildFill="False">
+                            <TextBlock DockPanel.Dock="Left" Text="📥 接收还原" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F6" />
+                            <Border DockPanel.Dock="Right" Background="#1D2335" CornerRadius="6" Padding="7,2">
+                                <TextBlock Text="自动匹配" FontSize="10.5" Foreground="#94A3B8" />
+                            </Border>
+                        </DockPanel>
+                        <TextBlock FontSize="12" Foreground="#9CA7C0" TextWrapping="Wrap" LineHeight="21">
+                            <Run Text="① " Foreground="#34D399" FontWeight="Bold" />
+                            <Run Text="选中对方消息（含无「·」隐蔽密文）" />
+                            <LineBreak />
+                            <Run Text="② " Foreground="#34D399" FontWeight="Bold" />
+                            <Run Text="按快捷键自动遍历全部本地口令" />
+                            <LineBreak />
+                            <Run Text="③ " Foreground="#34D399" FontWeight="Bold" />
+                            <Run Text="在消息正上方弹出无焦点原文悬浮窗" />
+                        </TextBlock>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+
+            <!-- TAB 1: 口令分组 (Master-Detail) -->
+            <Grid x:Name="TabGroupsPanel" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="178" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Group List -->
+                <Border Grid.Column="0"
+                        Background="#1A1E2C"
+                        BorderBrush="#2A3145"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="8">
+                    <DockPanel LastChildFill="True">
+                        <Button DockPanel.Dock="Bottom"
+                                Style="{StaticResource PrimaryButton}"
+                                Content="+ 新建分组"
+                                Margin="0,8,0,0"
+                                Click="OnAddGroupClick" />
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="GroupsListPanel" />
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+
+                <!-- Right: Group Detail Editor -->
+                <Border Grid.Column="2"
+                        Background="#1A1E2C"
+                        BorderBrush="#2A3145"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="14">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10" LastChildFill="False">
+                            <TextBlock DockPanel.Dock="Left" Text="分组名称" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button x:Name="SetDefaultGroupBtn"
+                                        Style="{StaticResource DarkButton}"
+                                        Content="设为默认"
+                                        Click="OnSetDefaultGroupClick" />
+                                <Button x:Name="DeleteGroupBtn"
+                                        Style="{StaticResource DarkButton}"
+                                        Foreground="#FCA5A5"
+                                        Content="删除"
+                                        Margin="6,0,0,0"
+                                        Click="OnDeleteGroupClick" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <TextBox x:Name="GroupNameBox"
+                                 Style="{StaticResource DarkTextBox}"
+                                 TextChanged="OnGroupNameChanged" />
+
+                        <!-- Security Banner -->
+                        <Border x:Name="SecurityBannerBorder"
+                                CornerRadius="9"
+                                Padding="10,7"
+                                Margin="0,12,0,10"
+                                BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock x:Name="SecurityBadgeText" FontSize="11.5" FontWeight="SemiBold" />
+                                <TextBlock x:Name="SecurityHintText" FontSize="11" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Passphrase Field -->
+                        <DockPanel Margin="0,0,0,6" LastChildFill="False">
+                            <TextBlock DockPanel.Dock="Left" Text="共享口令 / 密钥" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
+                            <CheckBox x:Name="RevealPassphraseCheckBox"
+                                      DockPanel.Dock="Right"
+                                      Style="{StaticResource DarkCheckBox}"
+                                      Content="显示明文"
+                                      Checked="OnRevealPassphraseChanged"
+                                      Unchecked="OnRevealPassphraseChanged" />
+                        </DockPanel>
+
+                        <Grid>
+                            <PasswordBox x:Name="GroupPassHiddenBox"
+                                         Style="{StaticResource DarkPasswordBox}"
+                                         PasswordChanged="OnGroupPassHiddenChanged" />
+                            <TextBox x:Name="GroupPassVisibleBox"
+                                     Style="{StaticResource DarkTextBox}"
+                                     FontFamily="Consolas, Microsoft YaHei UI"
+                                     Visibility="Collapsed"
+                                     TextChanged="OnGroupPassVisibleChanged" />
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,12">
+                            <Button Style="{StaticResource DarkButton}"
+                                    Content="🎲 随机生成高强密钥"
+                                    Click="OnGenerateKeyClick" />
+                            <Button x:Name="CopyPassphraseBtn"
+                                    Style="{StaticResource DarkButton}"
+                                    Content="复制口令"
+                                    Margin="8,0,0,0"
+                                    Click="OnCopyPassphraseClick" />
+                        </StackPanel>
+
+                        <Border Height="1" Background="#252C3F" Margin="0,0,0,10" />
+
+                        <CheckBox x:Name="HideDotPrefixCheckBox"
+                                  Style="{StaticResource DarkCheckBox}"
+                                  Content="纯汉字无特征模式（发送时隐藏开头「·」）"
+                                  Checked="OnHideDotChanged"
+                                  Unchecked="OnHideDotChanged" />
+                        <TextBlock Text="开启后不带「·」发送，消除正则关键词扫描特征；接收端对两种密文均全自动兼容解密。"
+                                   FontSize="11"
+                                   Foreground="#7D87A0"
+                                   TextWrapping="Wrap"
+                                   Margin="24,4,0,0" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- TAB 2: 试炼场 -->
+            <Grid x:Name="TabPlaygroundPanel" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="False">
+                    <TextBlock DockPanel.Dock="Left" Text="输入文本（原文或汉字密文）" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <ComboBox x:Name="PlaygroundProfileCombo"
+                                  Style="{StaticResource DarkComboBox}"
+                                  MinWidth="128"
+                                  SelectionChanged="OnPlaygroundProfileChanged" />
+                        <Button Style="{StaticResource DarkButton}"
+                                Content="清空"
+                                Margin="8,0,0,0"
+                                Click="OnPlaygroundClearClick" />
+                    </StackPanel>
+                </DockPanel>
+
+                <TextBox x:Name="PlaygroundInputBox"
+                         Grid.Row="1"
+                         Style="{StaticResource DarkTextBox}"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         Text="今晚老地方见，别迟到！" />
+
+                <DockPanel Grid.Row="2" Margin="0,9" LastChildFill="False">
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                        <Button Style="{StaticResource PrimaryButton}"
+                                Content="✨ 转换加密"
+                                Click="OnPlaygroundEncryptClick" />
+                        <Button x:Name="PlaygroundSmartBtn"
+                                Style="{StaticResource DarkButton}"
+                                Content="🪄 智能识别（同 Ctrl + Shift + E）"
+                                Margin="8,0,0,0"
+                                Click="OnPlaygroundSmartClick" />
+                    </StackPanel>
+                    <Button DockPanel.Dock="Right"
+                            Style="{StaticResource DarkButton}"
+                            Content="填入输入区 ↑"
+                            Click="OnPlaygroundUseOutputClick" />
+                </DockPanel>
+
+                <Grid Grid.Row="3">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="False">
+                        <TextBlock DockPanel.Dock="Left" Text="转换 / 还原结果" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
+                        <Button DockPanel.Dock="Right"
+                                Style="{StaticResource DarkButton}"
+                                Content="复制结果"
+                                Click="OnPlaygroundCopyResultClick" />
+                    </DockPanel>
+                    <TextBox x:Name="PlaygroundOutputBox"
+                             Grid.Row="1"
+                             Style="{StaticResource DarkTextBox}"
+                             IsReadOnly="True"
+                             TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto" />
+                </Grid>
+
+                <TextBlock x:Name="PlaygroundStatusText"
+                           Grid.Row="4"
+                           Text="就绪 — 支持 @提及保留与跨平台密文验证"
+                           FontSize="11"
+                           Foreground="#8892AC"
+                           Margin="2,7,0,0" />
+            </Grid>
+        </Grid>
+
+        <!-- Footer -->
+        <DockPanel Grid.Row="3" Margin="2,10,2,0" LastChildFill="False">
+            <TextBlock DockPanel.Dock="Left"
+                       Text="🔒 ChaCha20-Poly1305 · Argon2id (64 MiB) · Windows DPAPI 零弹窗加密落盘"
+                       FontSize="10.5"
+                       Foreground="#6E7891" />
+            <TextBlock x:Name="FooterVersionText"
+                       DockPanel.Dock="Right"
+                       Text="v1.2.0"
+                       FontSize="10.5"
+                       Foreground="#6E7891" />
+        </DockPanel>
+    </Grid>
+</Window>

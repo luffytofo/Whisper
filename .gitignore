@@ -9,10 +9,11 @@ macos/.swiftpm/
 xcuserdata/
 DerivedData/
 
-# Windows build artifacts (reserved for upcoming client)
+# Windows build artifacts
 windows/target/
-windows/bin/
-windows/obj/
+windows/**/bin/
+windows/**/obj/
+windows/.vs/
 
 # Packaged app bundles & DMG artifacts
 dist/

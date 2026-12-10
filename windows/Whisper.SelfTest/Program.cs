@@ -1,0 +1,337 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Whisper.Core;
+
+namespace Whisper.SelfTest;
+
+internal sealed class VectorFile
+{
+    [JsonPropertyName("protocolVersion")]
+    public string ProtocolVersion { get; set; } = "";
+
+    [JsonPropertyName("vectors")]
+    public List<VectorEntry> Vectors { get; set; } = new();
+}
+
+internal sealed class VectorEntry
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+
+    [JsonPropertyName("passphrase")]
+    public string Passphrase { get; set; } = "";
+
+    [JsonPropertyName("nonceHex")]
+    public string NonceHex { get; set; } = "";
+
+    [JsonPropertyName("paddingHex")]
+    public string PaddingHex { get; set; } = "";
+
+    [JsonPropertyName("plaintext")]
+    public string Plaintext { get; set; } = "";
+
+    [JsonPropertyName("masterKeyHex")]
+    public string MasterKeyHex { get; set; } = "";
+
+    [JsonPropertyName("messageKeyHex")]
+    public string MessageKeyHex { get; set; } = "";
+
+    [JsonPropertyName("ciphertextAndTagHex")]
+    public string CiphertextAndTagHex { get; set; } = "";
+
+    [JsonPropertyName("hanziWithDot")]
+    public string HanziWithDot { get; set; } = "";
+
+    [JsonPropertyName("hanziNoDot")]
+    public string HanziNoDot { get; set; } = "";
+}
+
+internal static class Program
+{
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+        {
+            Console.Error.WriteLine($"❌ ASSERTION FAILED: {message}");
+            Environment.Exit(1);
+        }
+    }
+
+    private static string FindRepoRoot()
+    {
+        string? dir = Directory.GetCurrentDirectory();
+        for (int i = 0; i < 8 && dir is not null; i++)
+        {
+            if (File.Exists(Path.Combine(dir, "spec", "test_vectors.json")))
+                return dir;
+            dir = Directory.GetParent(dir)?.FullName;
+        }
+        dir = AppContext.BaseDirectory;
+        for (int i = 0; i < 8 && dir is not null; i++)
+        {
+            if (File.Exists(Path.Combine(dir, "spec", "test_vectors.json")))
+                return dir;
+            dir = Directory.GetParent(dir)?.FullName;
+        }
+        throw new DirectoryNotFoundException("Could not locate spec/test_vectors.json");
+    }
+
+    private static string ToHex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+    private static byte[] FromHex(string hex) => Convert.FromHexString(hex);
+
+    public static int Main()
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        string repoRoot = FindRepoRoot();
+
+        // 1. RFC 9106 Section 5.3 official Argon2id vector
+        Console.WriteLine("🔎 [1/9] Verifying RFC 9106 Section 5.3 Argon2id Official Test Vector...");
+        {
+            byte[] pwd = Enumerable.Repeat((byte)0x01, 32).ToArray();
+            byte[] salt = Enumerable.Repeat((byte)0x02, 16).ToArray();
+            byte[] secret = Enumerable.Repeat((byte)0x03, 8).ToArray();
+            byte[] ad = Enumerable.Repeat((byte)0x04, 12).ToArray();
+
+            byte[] tag = Argon2id.Hash(pwd, salt, secret, ad, iterations: 3, memoryKiB: 32, parallelism: 4, outputLength: 32);
+            string expectedHex = "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659";
+            string actualHex = ToHex(tag);
+            Require(actualHex == expectedHex, $"RFC 9106 Argon2id mismatch: got {actualHex}, expected {expectedHex}");
+            Console.WriteLine("  ✅ RFC 9106 Section 5.3 Argon2id vector matched bit-for-bit!");
+        }
+
+        // 2. RFC 8439 Section 2.8.2 ChaCha20-Poly1305 official test vector
+        Console.WriteLine("🔎 [2/9] Verifying RFC 8439 Section 2.8.2 ChaCha20-Poly1305 AEAD Vector...");
+        {
+            byte[] key = FromHex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+            byte[] nonce = FromHex("070000004041424344454647");
+            byte[] aad = FromHex("50515253c0c1c2c3c4c5c6c7");
+            byte[] pt = Encoding.ASCII.GetBytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+            var (ct, tag) = ChaCha20Poly1305Engine.Seal(key, nonce, pt, aad);
+            Require(ToHex(ct) == "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116",
+                "RFC 8439 ciphertext mismatch");
+            Require(ToHex(tag) == "1ae10b594f09e26a7e902ecbd0600691", "RFC 8439 tag mismatch");
+            byte[] opened = ChaCha20Poly1305Engine.Open(key, nonce, ct, tag, aad);
+            Require(opened.AsSpan().SequenceEqual(pt), "RFC 8439 open round-trip mismatch");
+            Console.WriteLine("  ✅ RFC 8439 ChaCha20-Poly1305 matched bit-for-bit!");
+        }
+
+        // 3. Frozen 4096-Hanzi vocabulary parity
+        Console.WriteLine("🔎 [3/9] Verifying Frozen 4096-Hanzi Vocabulary & spec/vocabulary_4096.txt...");
+        {
+            Require(HanziCodec.Vocabulary.Length == 4096, $"Expected 4096 vocab runes, got {HanziCodec.Vocabulary.Length}");
+            Require(HanziCodec.Vocabulary.Select(r => r.Value).Distinct().Count() == 4096, "Duplicate characters in Hanzi vocabulary");
+            foreach (Rune r in HanziCodec.Vocabulary)
+            {
+                Require(!HanziCodec.ExcludedRadicals.Contains(r.Value), $"Radical leaked into vocab: {r}");
+                Require(!HanziCodec.ExcludedUnpleasant.Contains(r.Value), $"Unpleasant char leaked into vocab: {r}");
+            }
+            string specVocab = File.ReadAllText(Path.Combine(repoRoot, "spec", "vocabulary_4096.txt"), Encoding.UTF8).Trim();
+            Require(specVocab == HanziCodec.FrozenVocabularyString, "HanziCodec.FrozenVocabularyString diverged from spec/vocabulary_4096.txt");
+            Console.WriteLine("  ✅ 4,096 vocabulary verified bit-for-bit against spec/vocabulary_4096.txt!");
+        }
+
+        // 4. CompactTextCodec & Raw DEFLATE round-trip
+        Console.WriteLine("🔎 [4/9] Verifying Cross-Platform CompactTextCodec & Raw DEFLATE...");
+        {
+            string[] codecSamples =
+            {
+                "好",
+                "今晚老地方见，别迟到！",
+                "Hello Whisper! 12345 @#$% —— 「测试」😀🎉🚀",
+                "@张三\u2005今晚 20:30 老地方见",
+                string.Concat(Enumerable.Repeat("这是一段较长的中文加密测试文本，用于验证跨平台RawDEFLATE压缩与解压的比特级一致性。", 6))
+            };
+            foreach (string s in codecSamples)
+            {
+                byte[] packed = CompactTextCodec.EncodeCompactCJK(s);
+                string unpacked = CompactTextCodec.DecodeCompactCJK(packed);
+                Require(unpacked == s, $"CompactCJK round-trip failed for: {s}");
+
+                var (optData, isComp) = CompactTextCodec.EncodeOptimal(s);
+                string decoded = CompactTextCodec.Decode(optData, isComp);
+                Require(decoded == s, $"EncodeOptimal round-trip failed for: {s}");
+            }
+            Console.WriteLine("  ✅ CompactCJK + Raw DEFLATE verified!");
+        }
+
+        // 5. WhisperEngine round-trip + padding + stealth no-dot + 140-bit key
+        Console.WriteLine("🔎 [5/9] Verifying Argon2id + ChaCha20-Poly1305 + 8B Padding + Stealth No-Dot + 140-bit Key...");
+        var engine = new WhisperEngine();
+        {
+            string highEntropyKey = PassphraseProfile.GenerateHighEntropyKey();
+            Require(highEntropyKey.StartsWith("wsp-") && highEntropyKey.Length == 35, $"Unexpected key format: {highEntropyKey}");
+
+            string c1 = engine.Encrypt("好", highEntropyKey, hideDotPrefix: false);
+            string c2 = engine.Encrypt("好", highEntropyKey, hideDotPrefix: false);
+            Require(c1 != c2, "Salted encryption should produce randomized outputs");
+            Require(c1.Length == c2.Length && c1.StartsWith("·"), "Standard ciphertext prefix/length check failed");
+
+            string c3 = engine.Encrypt("不同意", highEntropyKey, hideDotPrefix: false);
+            Require(c1.Length == c3.Length, $"8B block padding should hide 1-char vs 3-char reply lengths ({c1.Length} vs {c3.Length})");
+            Require(engine.Decrypt(c1, highEntropyKey) == "好", "Decrypt '好' failed");
+            Require(engine.Decrypt(c3, highEntropyKey) == "不同意", "Decrypt '不同意' failed");
+
+            string stealth = engine.Encrypt("今晚老地方见，别迟到！", highEntropyKey, hideDotPrefix: true);
+            Require(!stealth.StartsWith("·") && HanziCodec.Analyze(stealth).Kind == HanziDecodeAnalysisKind.ImplicitNoDotCandidate,
+                "Stealth cipher should omit leading dot");
+            Require(engine.Decrypt(stealth, highEntropyKey) == "今晚老地方见，别迟到！", "Stealth decryption failed");
+            Console.WriteLine("  ✅ 64 MiB Argon2id + ChaCha20-Poly1305 + stealth mode verified!");
+        }
+
+        // 6. WeChat @mention preservation & email encryption
+        Console.WriteLine("🔎 [6/9] Verifying WeChat @mention preservation (Standard & Stealth Modes)...");
+        {
+            string secretKey = "wsp-WECHATM-ENTION2-3456789-ABCDEFG";
+            string msg1 = "@张三\u2005今晚 21:00 老地方见，别迟到！";
+            string enc1 = engine.Encrypt(msg1, secretKey, hideDotPrefix: false);
+            Require(enc1.StartsWith("@张三\u2005·"), $"Expected @张三\\u2005· prefix, got {enc1}");
+            Require(engine.Decrypt(enc1, secretKey) == "今晚 21:00 老地方见，别迟到！", "WeChat leading mention decrypt display mismatch");
+
+            string encStealth = engine.Encrypt(msg1, secretKey, hideDotPrefix: true);
+            Require(encStealth.StartsWith("@张三\u2005") && !encStealth.Contains('·'), "Stealth @mention format mismatch");
+            Require(engine.Decrypt(encStealth, secretKey) == "今晚 21:00 老地方见，别迟到！", "Stealth @mention decrypt mismatch");
+
+            string msgInline = "记得叫上 @张三\u2005一起过来";
+            string encInline = engine.Encrypt(msgInline, secretKey, hideDotPrefix: false);
+            Require(encInline.Contains("@张三\u2005"), "Inline @mention missing");
+            Require(engine.Decrypt(encInline, secretKey) == "记得叫上 @张三 一起过来", "Inline @mention decrypt mismatch");
+
+            string msgEmail = "联系邮箱 user@company.com 明天再发";
+            string encEmail = engine.Encrypt(msgEmail, secretKey, hideDotPrefix: false);
+            Require(!encEmail.Contains("company.com") && !encEmail.Contains('@'), "Email address leaked unencrypted!");
+            Require(engine.Decrypt(encEmail, secretKey) == msgEmail, "Email plaintext decrypt mismatch");
+            Console.WriteLine($"  ✅ 无 · 隐蔽模式 + @提及加密后：{encStealth}");
+        }
+
+        // 7. Tamper, truncation, and wrong-key rejection
+        Console.WriteLine("🔎 [7/9] Verifying 128-bit Poly1305 Tamper, Truncation & Wrong-Key Rejection...");
+        {
+            string cipher = engine.Encrypt("机密消息测试", "correct-passphrase-123");
+            bool wrongKeyFailed = false;
+            try { _ = engine.Decrypt(cipher, "wrong-passphrase-456"); }
+            catch (WhisperCryptoException) { wrongKeyFailed = true; }
+            Require(wrongKeyFailed, "Wrong passphrase should throw");
+
+            string truncated = cipher[..^2];
+            bool truncFailed = false;
+            try { _ = engine.Decrypt(truncated, "correct-passphrase-123"); }
+            catch (WhisperCryptoException) { truncFailed = true; }
+            Require(truncFailed, "Truncated ciphertext should throw");
+
+            // Flip last Hanzi character to another valid vocab Hanzi -> must fail Poly1305 auth
+            var runes = cipher.EnumerateRunes().ToList();
+            Rune lastRune = runes[^1];
+            Rune replacement = HanziCodec.Vocabulary.First(v => v.Value != lastRune.Value);
+            runes[^1] = replacement;
+            string tampered = string.Concat(runes.Select(r => r.ToString()));
+            bool tamperFailed = false;
+            try { _ = engine.Decrypt(tampered, "correct-passphrase-123"); }
+            catch (WhisperCryptoException) { tamperFailed = true; }
+            Require(tamperFailed, "Tampered ciphertext must fail Poly1305 authentication");
+            Console.WriteLine("  ✅ Poly1305 tamper, truncation & wrong-key rejection verified!");
+        }
+
+        // 8. 150 randomized variable-length payloads fuzz test (without '@' so leading @mentions aren't intentionally stripped)
+        Console.WriteLine("🔎 [8/9] Fuzzing 150 variable-length payloads...");
+        {
+            var rng = new Random(20261210);
+            const string pool = "你好世界Whisper暗号密码测试1234567890!#$%^&*()_+-=，。！？、：；“”\n ";
+            const string fuzzPass = "fuzz-test-passphrase";
+            for (int i = 0; i < 150; i++)
+            {
+                int len = rng.Next(1, 220);
+                var sb = new StringBuilder(len);
+                for (int k = 0; k < len; k++) sb.Append(pool[rng.Next(pool.Length)]);
+                string trimmedPlain = sb.ToString().Trim();
+                if (string.IsNullOrWhiteSpace(trimmedPlain)) trimmedPlain = "非空测试";
+
+                bool hideDot = (i % 2 == 1);
+                string enc = engine.Encrypt(trimmedPlain, fuzzPass, hideDotPrefix: hideDot);
+                string dec = engine.Decrypt(enc, fuzzPass);
+                Require(dec == trimmedPlain, $"Fuzz round-trip mismatch at iteration {i} (hideDot={hideDot}): expected [{trimmedPlain}], got [{dec}], enc=[{enc}]");
+            }
+            Console.WriteLine("  ✅ 150 fuzz payloads passed!");
+        }
+
+        // 9. Cross-platform spec/test_vectors.json + Windows DPAPI DeviceVaultStore verification
+        Console.WriteLine("🔎 [9/9] Verifying Cross-Platform spec/test_vectors.json & DeviceVaultStore...");
+        {
+            string vecJson = File.ReadAllText(Path.Combine(repoRoot, "spec", "test_vectors.json"), Encoding.UTF8);
+            VectorFile vecFile = JsonSerializer.Deserialize<VectorFile>(vecJson)
+                ?? throw new InvalidDataException("Failed to deserialize spec/test_vectors.json");
+            Require(vecFile.Vectors.Count >= 2, "Expected >= 2 vectors in test_vectors.json");
+
+            var crypto = new SaltedCrypto();
+            for (int idx = 0; idx < vecFile.Vectors.Count; idx++)
+            {
+                VectorEntry v = vecFile.Vectors[idx];
+                byte[] masterKey = crypto.DerivedMasterKey(v.Passphrase);
+                Require(ToHex(masterKey) == v.MasterKeyHex, $"Vector {v.Name} masterKeyHex mismatch");
+
+                byte[] nonce = FromHex(v.NonceHex);
+                byte[] msgKey = SaltedCrypto.DeriveMessageKey(masterKey, nonce);
+                Require(ToHex(msgKey) == v.MessageKeyHex, $"Vector {v.Name} messageKeyHex mismatch");
+
+                if (v.Name == "short_cjk_high_entropy_key")
+                {
+                    SaltedBitStream detStream = crypto.EncryptToBitStreamDeterministic(
+                        v.Plaintext,
+                        v.Passphrase,
+                        nonce,
+                        FromHex(v.PaddingHex));
+                    Require(ToHex(detStream.CiphertextAndTag) == v.CiphertextAndTagHex,
+                        $"Vector {v.Name} deterministic ciphertextAndTagHex mismatch");
+                    Require(HanziCodec.Encode(detStream, includePrefix: true) == v.HanziWithDot,
+                        $"Vector {v.Name} hanziWithDot mismatch");
+                    Require(HanziCodec.Encode(detStream, includePrefix: false) == v.HanziNoDot,
+                        $"Vector {v.Name} hanziNoDot mismatch");
+                }
+
+                // Cross-platform decryption of macOS-generated ciphertexts (including Raw DEFLATE vector #2!)
+                Require(engine.Decrypt(v.HanziWithDot, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(hanziWithDot) mismatch");
+                Require(engine.Decrypt(v.HanziNoDot, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(hanziNoDot) mismatch");
+            }
+            Console.WriteLine("  ✅ spec/test_vectors.json verified bit-for-bit (macOS ↔ Windows compatible)!");
+
+            // Multi-profile auto-decryption test
+            var p1 = PassphraseProfile.MakeDefault();
+            var p2 = new PassphraseProfile(Guid.NewGuid(), "丹", "wsp-2345678-ABCDEFG-HJKLMNP-QRSTUV2", hideDotPrefix: true);
+            string cipherP2 = engine.Encrypt("今晚老地方见，别迟到！", p2);
+            MultiProfileAnalysis multi = engine.AnalyzeForMultiProfile(cipherP2, new[] { p1, p2 }, preferredProfileId: p1.Id);
+            Require(multi.Kind == MultiProfileAnalysisKind.Decrypted && multi.Match?.Profile.Id == p2.Id && multi.Match?.Plaintext == "今晚老地方见，别迟到！",
+                "Multi-profile auto-decryption mismatch");
+
+            if (OperatingSystem.IsWindows())
+            {
+                string tmpVault = Path.Combine(Path.GetTempPath(), $"whisper_vault_test_{Guid.NewGuid():N}.bin");
+                Environment.SetEnvironmentVariable("WHISPER_VAULT_PATH", tmpVault);
+                try
+                {
+                    DeviceVaultStore.SaveProfiles(new[] { p1, p2 });
+                    List<PassphraseProfile>? loaded = DeviceVaultStore.LoadProfiles();
+                    Require(loaded is not null && loaded.Count == 2 && loaded[1].Passphrase == p2.Passphrase && loaded[1].HideDotPrefix,
+                        "DeviceVaultStore DPAPI save/load mismatch");
+
+                    // Tamper last byte and assert authentication failure returns null
+                    byte[] rawVault = File.ReadAllBytes(tmpVault);
+                    rawVault[^1] ^= 0xFF;
+                    File.WriteAllBytes(tmpVault, rawVault);
+                    Require(DeviceVaultStore.LoadProfiles() is null, "Tampered vault should fail authentication");
+                    Console.WriteLine("  ✅ Windows DPAPI DeviceVaultStore save/load & tamper rejection verified!");
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("WHISPER_VAULT_PATH", null);
+                    if (File.Exists(tmpVault)) File.Delete(tmpVault);
+                }
+            }
+        }
+
+        Console.WriteLine("\n🎉 All 9 Windows Whisper v1 self-tests passed!");
+        return 0;
+    }
+}

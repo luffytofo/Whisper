@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.2.0)'
+        description: 'Release tag (e.g. v1.3.0)'
         required: true
-        default: 'v1.2.0'
+        default: 'v1.3.0'
 
 permissions:
   contents: write
 
 jobs:
-  release-macos-dmg:
-    name: Build & Publish macOS Universal DMG
+  build-macos:
+    name: Build macOS Universal DMG
     runs-on: macos-15
 
     steps:
@@ -31,7 +31,6 @@ jobs:
             TAG_NAME="${GITHUB_REF_NAME}"
           fi
           APP_VERSION="${TAG_NAME#v}"
-          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
           echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
 
       - name: Run tests & build Universal Release DMG
@@ -50,6 +49,69 @@ jobs:
           shasum -a 256 Whisper.dmg > Whisper.dmg.sha256
           cat Whisper.dmg.sha256
 
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/Whisper.dmg
+            dist/Whisper.dmg.sha256
+
+  build-windows:
+    name: Build Windows x64 Setup & Portable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve release tag & version
+        shell: pwsh
+        run: |
+          $tagName = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $appVersion = $tagName -replace '^v', ''
+          "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run 9-Stage Tests & Build Windows Release Packages
+        shell: pwsh
+        run: ./windows/installer/build_windows.ps1
+
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/Whisper-Windows-x64-Setup.exe
+            dist/Whisper-Windows-x64-Setup.exe.sha256
+            dist/Whisper-Windows-x64-Portable.zip
+            dist/Whisper-Windows-x64-Portable.zip.sha256
+
+  publish-release:
+    name: Publish Unified macOS & Windows GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Resolve release tag
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG_NAME="${{ github.event.inputs.tag }}"
+          else
+            TAG_NAME="${GITHUB_REF_NAME}"
+          fi
+          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -57,18 +119,23 @@ jobs:
           name: Whisper ${{ env.TAG_NAME }}
           generate_release_notes: true
           files: |
-            dist/Whisper.dmg
-            dist/Whisper.dmg.sha256
+            release-assets/Whisper.dmg
+            release-assets/Whisper.dmg.sha256
+            release-assets/Whisper-Windows-x64-Setup.exe
+            release-assets/Whisper-Windows-x64-Setup.exe.sha256
+            release-assets/Whisper-Windows-x64-Portable.zip
+            release-assets/Whisper-Windows-x64-Portable.zip.sha256
           body: |
-            ### Whisper ${{ env.TAG_NAME }} (macOS 13.0+ Universal · Apple Silicon & Intel)
+            ### Whisper ${{ env.TAG_NAME }} (macOS & Windows 跨平台双端互通)
 
-            #### 安装说明
-            1. 下载下方 `Whisper.dmg`，双击挂载后将 `Whisper.app` 拖入「应用程序（Applications）」文件夹。
-            2. 由于本开源版本使用通用 Ad-hoc 签名，首次打开若系统提示「无法验证开发者 / 已损坏」，请在访达中**右键点击 `Whisper.app` → 选择「打开」**，或在终端执行：
-               ```bash
-               xattr -cr /Applications/Whisper.app
-               ```
-            3. 启动后按提示前往 **系统设置 → 隐私与安全性 → 辅助功能** 打开 `Whisper` 开关。
+            #### macOS (13.0+ Universal · Apple Silicon & Intel)
+            1. 下载 `Whisper.dmg`，双击挂载后将 `Whisper.app` 拖入 `Applications`。
+            2. 若首次打开遇未签名提示，请右键 `Whisper.app` →「打开」或终端运行 `xattr -cr /Applications/Whisper.app`。
+            3. 启动后按提示开启 **系统设置 → 隐私与安全性 → 辅助功能** 权限（默认快捷键 `⌃⇧E`）。
+
+            #### Windows (Windows 10 / 11 x64 · 无需安装 .NET 运行时)
+            1. 下载安装版 `Whisper-Windows-x64-Setup.exe` 或绿色便携版 `Whisper-Windows-x64-Portable.zip`。
+            2. 若 SmartScreen 弹窗，点击「更多信息」→「仍要运行」；后台驻留右下角托盘（默认快捷键 `Ctrl + Shift + E`）。
 
             #### 校验和 (SHA-256)
-            可下载 `Whisper.dmg.sha256` 并执行 `shasum -a 256 -c Whisper.dmg.sha256` 核对安装包完整性。
+            所有安装包均附带 `.sha256` 校验文件，Mac / Windows / Linux 均可与同组别好友 **100% 密文互通**。

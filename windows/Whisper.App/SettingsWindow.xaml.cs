@@ -1,0 +1,496 @@
+using System.ComponentModel;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Whisper.Core;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using Cursors = System.Windows.Input.Cursors;
+
+namespace Whisper.App;
+
+public partial class SettingsWindow : Window
+{
+    private readonly WhisperEngine _engine = new();
+    private Guid _editingGroupId;
+    private bool _isSyncingUi;
+    private bool _isRecordingHotKey;
+
+    public SettingsWindow(int initialTab = 0)
+    {
+        InitializeComponent();
+
+        Version? ver = Assembly.GetExecutingAssembly().GetName().Version;
+        if (ver is not null)
+        {
+            FooterVersionText.Text = $"v{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
+        }
+
+        _editingGroupId = AppSettings.Shared.SelectedProfileId;
+        AppSettings.Shared.SettingsChanged += OnSettingsChanged;
+
+        PreviewKeyDown += OnWindowPreviewKeyDown;
+        Deactivated += (_, _) => StopHotKeyRecording();
+
+        RefreshAllUi();
+        SelectTab(initialTab);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        Win32Interop.EnableDarkTitleBar(new WindowInteropHelper(this).Handle);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        StopHotKeyRecording();
+        AppSettings.Shared.FlushPendingSaves();
+        if (!App.IsExiting)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        AppSettings.Shared.SettingsChanged -= OnSettingsChanged;
+        base.OnClosing(e);
+    }
+
+    public void SelectTab(int tabIndex)
+    {
+        int clamped = Math.Clamp(tabIndex, 0, 2);
+        AppSettings.Shared.ActiveSettingsTab = clamped;
+
+        TabGeneralPanel.Visibility = clamped == 0 ? Visibility.Visible : Visibility.Collapsed;
+        TabGroupsPanel.Visibility = clamped == 1 ? Visibility.Visible : Visibility.Collapsed;
+        TabPlaygroundPanel.Visibility = clamped == 2 ? Visibility.Visible : Visibility.Collapsed;
+
+        UpdateTabButtonStyle(TabBtn0, clamped == 0);
+        UpdateTabButtonStyle(TabBtn1, clamped == 1);
+        UpdateTabButtonStyle(TabBtn2, clamped == 2);
+
+        if (clamped != 0)
+        {
+            StopHotKeyRecording();
+        }
+    }
+
+    private static void UpdateTabButtonStyle(Button btn, bool active)
+    {
+        btn.Background = active ? MakeBrush("#2B334B") : Brushes.Transparent;
+        btn.Foreground = active ? MakeBrush("#FFFFFF") : MakeBrush("#94A0B8");
+        btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+    }
+
+    private void OnSettingsChanged()
+    {
+        Dispatcher.BeginInvoke(RefreshAllUi);
+    }
+
+    private void RefreshAllUi()
+    {
+        _isSyncingUi = true;
+        try
+        {
+            var s = AppSettings.Shared;
+            StartupCheckBox.IsChecked = s.LaunchAtStartup;
+
+            string hk = s.HotKeyDisplayString;
+            if (!_isRecordingHotKey)
+            {
+                HotKeyRecordButton.Content = hk;
+            }
+            GuideSendHotKeyBadge.Text = hk;
+            PlaygroundSmartBtn.Content = $"🪄 智能识别（同 {hk}）";
+            GeneralGroupsSummaryText.Text = $"已配置 {s.Profiles.Count} 个分组 · 默认首选「{s.SelectedProfile.Name}」";
+
+            if (!s.Profiles.Any(p => p.Id == _editingGroupId))
+            {
+                _editingGroupId = s.SelectedProfileId;
+            }
+
+            RebuildGroupsList();
+            RefreshEditingGroupDetails();
+            RebuildPlaygroundCombo();
+        }
+        finally
+        {
+            _isSyncingUi = false;
+        }
+    }
+
+    private void RebuildGroupsList()
+    {
+        GroupsListPanel.Children.Clear();
+        var s = AppSettings.Shared;
+        foreach (PassphraseProfile p in s.Profiles)
+        {
+            bool isSelected = p.Id == _editingGroupId;
+            bool isDefault = p.Id == s.SelectedProfileId;
+
+            var row = new DockPanel { LastChildFill = true };
+            if (isDefault)
+            {
+                var defPill = new Border
+                {
+                    Background = MakeBrush("#1D3D7A"),
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    Child = new TextBlock
+                    {
+                        Text = "默认",
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = MakeBrush("#93C5FD")
+                    }
+                };
+                DockPanel.SetDock(defPill, Dock.Right);
+                row.Children.Add(defPill);
+            }
+
+            row.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(p.Name) ? "未命名分组" : p.Name,
+                FontSize = 12.5,
+                FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = isSelected ? Brushes.White : MakeBrush("#DCE3F2"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var itemBorder = new Border
+            {
+                Background = isSelected ? MakeBrush("#2563EB") : Brushes.Transparent,
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 7, 9, 7),
+                Margin = new Thickness(0, 1.5, 0, 1.5),
+                Cursor = Cursors.Hand,
+                Child = row
+            };
+            Guid targetId = p.Id;
+            itemBorder.MouseLeftButtonUp += (_, _) =>
+            {
+                _editingGroupId = targetId;
+                RefreshAllUi();
+            };
+
+            GroupsListPanel.Children.Add(itemBorder);
+        }
+    }
+
+    private void RefreshEditingGroupDetails()
+    {
+        var s = AppSettings.Shared;
+        PassphraseProfile profile = s.Profiles.FirstOrDefault(p => p.Id == _editingGroupId) ?? s.Profiles[0];
+
+        GroupNameBox.Text = profile.Name;
+        if (GroupPassHiddenBox.Password != profile.Passphrase)
+        {
+            GroupPassHiddenBox.Password = profile.Passphrase;
+        }
+        if (GroupPassVisibleBox.Text != profile.Passphrase)
+        {
+            GroupPassVisibleBox.Text = profile.Passphrase;
+        }
+        HideDotPrefixCheckBox.IsChecked = profile.HideDotPrefix;
+
+        bool isDefault = profile.Id == s.SelectedProfileId;
+        SetDefaultGroupBtn.IsEnabled = !isDefault;
+        SetDefaultGroupBtn.Content = isDefault ? "当前默认" : "设为默认";
+        DeleteGroupBtn.IsEnabled = s.Profiles.Count > 1;
+
+        if (profile.IsPublicDefault)
+        {
+            SecurityBannerBorder.Background = MakeBrush("#282114");
+            SecurityBannerBorder.BorderBrush = MakeBrush("#664A19");
+            SecurityBadgeText.Text = "⚠ 公开默认口令 · 仅防窥";
+            SecurityBadgeText.Foreground = MakeBrush("#FBBF24");
+            SecurityHintText.Text = "口令 whisper-public-default-v1 已在开源代码中公开，仅适合日常防窥与关键词屏蔽；敏感对话请生成强密钥。";
+        }
+        else if (profile.HasHighEntropyKeyFormat)
+        {
+            SecurityBannerBorder.Background = MakeBrush("#132822");
+            SecurityBannerBorder.BorderBrush = MakeBrush("#225847");
+            SecurityBadgeText.Text = "🛡 140-bit 硬件随机高强密钥";
+            SecurityBadgeText.Foreground = MakeBrush("#34D399");
+            SecurityHintText.Text = "配合 64 MiB Argon2id 内存硬化与 ChaCha20-Poly1305 认证加密，离线穷举在算力上不可行。";
+        }
+        else
+        {
+            SecurityBannerBorder.Background = MakeBrush("#19223B");
+            SecurityBannerBorder.BorderBrush = MakeBrush("#314678");
+            SecurityBadgeText.Text = "🔐 自定私密口令 · Argon2id 保护";
+            SecurityBadgeText.Foreground = MakeBrush("#93C5FD");
+            SecurityHintText.Text = "建议采用 10 位以上混合短语，或点击下方一键生成 140-bit 硬件强随机密钥。";
+        }
+    }
+
+    private void RebuildPlaygroundCombo()
+    {
+        var s = AppSettings.Shared;
+        PlaygroundProfileCombo.Items.Clear();
+        int selectedIndex = 0;
+        for (int i = 0; i < s.Profiles.Count; i++)
+        {
+            PassphraseProfile p = s.Profiles[i];
+            PlaygroundProfileCombo.Items.Add(new ComboBoxItem
+            {
+                Content = string.IsNullOrWhiteSpace(p.Name) ? "未命名分组" : p.Name,
+                Tag = p.Id
+            });
+            if (p.Id == s.SelectedProfileId)
+            {
+                selectedIndex = i;
+            }
+        }
+        PlaygroundProfileCombo.SelectedIndex = selectedIndex;
+    }
+
+    // MARK: - Event Handlers
+
+    private void OnTabClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && int.TryParse(btn.Tag?.ToString(), out int tab))
+        {
+            SelectTab(tab);
+        }
+    }
+
+    private void OnJumpToGroupsClick(object sender, RoutedEventArgs e) => SelectTab(1);
+
+    private void OnStartupChanged(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingUi) return;
+        AppSettings.Shared.LaunchAtStartup = StartupCheckBox.IsChecked == true;
+    }
+
+    private void OnHotKeyRecordClick(object sender, RoutedEventArgs e)
+    {
+        if (_isRecordingHotKey)
+        {
+            StopHotKeyRecording();
+            return;
+        }
+        _isRecordingHotKey = true;
+        AppSettings.Shared.IsRecordingShortcut = true;
+        AppSettings.Shared.SetHotKey(AppSettings.Shared.HotKeyModifiers, AppSettings.Shared.HotKeyVk);
+        HotKeyRecordButton.Content = "请按下组合键...";
+        HotKeyRecordButton.BorderBrush = MakeBrush("#3B82F6");
+        Focus();
+    }
+
+    private void OnHotKeyResetClick(object sender, RoutedEventArgs e)
+    {
+        StopHotKeyRecording();
+        AppSettings.Shared.ResetHotKeyToDefault();
+    }
+
+    private void StopHotKeyRecording()
+    {
+        if (!_isRecordingHotKey) return;
+        _isRecordingHotKey = false;
+        AppSettings.Shared.IsRecordingShortcut = false;
+        HotKeyRecordButton.Content = AppSettings.Shared.HotKeyDisplayString;
+        HotKeyRecordButton.BorderBrush = MakeBrush("#343D56");
+        // Trigger re-registration
+        AppSettings.Shared.SetHotKey(AppSettings.Shared.HotKeyModifiers, AppSettings.Shared.HotKeyVk);
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (!_isRecordingHotKey) return;
+
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key == Key.Escape)
+        {
+            e.Handled = true;
+            StopHotKeyRecording();
+            return;
+        }
+
+        if (GlobalHotKeyManager.TryFromWpfModifiers(Keyboard.Modifiers, key, out uint mods, out uint vk))
+        {
+            e.Handled = true;
+            _isRecordingHotKey = false;
+            AppSettings.Shared.IsRecordingShortcut = false;
+            HotKeyRecordButton.BorderBrush = MakeBrush("#343D56");
+            AppSettings.Shared.SetHotKey(mods, vk);
+        }
+    }
+
+    private void OnAddGroupClick(object sender, RoutedEventArgs e)
+    {
+        PassphraseProfile created = AppSettings.Shared.AddProfile(
+            $"秘密分组 {AppSettings.Shared.Profiles.Count}",
+            PassphraseProfile.GenerateHighEntropyKey(),
+            hideDotPrefix: false);
+        _editingGroupId = created.Id;
+        RefreshAllUi();
+    }
+
+    private void OnSetDefaultGroupClick(object sender, RoutedEventArgs e)
+    {
+        AppSettings.Shared.SelectProfile(_editingGroupId);
+    }
+
+    private void OnDeleteGroupClick(object sender, RoutedEventArgs e)
+    {
+        AppSettings.Shared.DeleteProfile(_editingGroupId);
+    }
+
+    private void OnGroupNameChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_isSyncingUi) return;
+        AppSettings.Shared.UpdateProfile(_editingGroupId, name: GroupNameBox.Text);
+    }
+
+    private void OnGroupPassHiddenChanged(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingUi) return;
+        string pass = GroupPassHiddenBox.Password;
+        _isSyncingUi = true;
+        GroupPassVisibleBox.Text = pass;
+        _isSyncingUi = false;
+        AppSettings.Shared.UpdateProfile(_editingGroupId, passphrase: pass);
+    }
+
+    private void OnGroupPassVisibleChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_isSyncingUi) return;
+        string pass = GroupPassVisibleBox.Text;
+        _isSyncingUi = true;
+        GroupPassHiddenBox.Password = pass;
+        _isSyncingUi = false;
+        AppSettings.Shared.UpdateProfile(_editingGroupId, passphrase: pass);
+    }
+
+    private void OnRevealPassphraseChanged(object sender, RoutedEventArgs e)
+    {
+        bool reveal = RevealPassphraseCheckBox.IsChecked == true;
+        GroupPassVisibleBox.Visibility = reveal ? Visibility.Visible : Visibility.Collapsed;
+        GroupPassHiddenBox.Visibility = reveal ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnGenerateKeyClick(object sender, RoutedEventArgs e)
+    {
+        string key = PassphraseProfile.GenerateHighEntropyKey();
+        AppSettings.Shared.UpdateProfile(_editingGroupId, passphrase: key);
+        AppSettings.Shared.FlushPendingSaves();
+    }
+
+    private void OnCopyPassphraseClick(object sender, RoutedEventArgs e)
+    {
+        PassphraseProfile? p = AppSettings.Shared.Profiles.FirstOrDefault(x => x.Id == _editingGroupId);
+        if (p is null) return;
+        SystemTextBridge.CopySensitiveText(p.Passphrase, autoClearSeconds: 30);
+        CopyPassphraseBtn.Content = "✓ 已复制";
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            CopyPassphraseBtn.Content = "复制口令";
+        };
+        t.Start();
+    }
+
+    private void OnHideDotChanged(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingUi) return;
+        AppSettings.Shared.UpdateProfile(_editingGroupId, hideDotPrefix: HideDotPrefixCheckBox.IsChecked == true);
+    }
+
+    private void OnPlaygroundProfileChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isSyncingUi) return;
+        if (PlaygroundProfileCombo.SelectedItem is ComboBoxItem item && item.Tag is Guid id)
+        {
+            AppSettings.Shared.SelectProfile(id);
+        }
+    }
+
+    private void OnPlaygroundClearClick(object sender, RoutedEventArgs e)
+    {
+        PlaygroundInputBox.Text = "";
+        PlaygroundOutputBox.Text = "";
+        PlaygroundStatusText.Text = "已清空";
+    }
+
+    private async void OnPlaygroundEncryptClick(object sender, RoutedEventArgs e)
+    {
+        string input = PlaygroundInputBox.Text;
+        PassphraseProfile profile = AppSettings.Shared.SelectedProfile.Clone();
+        PlaygroundStatusText.Text = "正在加盐加密...";
+        try
+        {
+            string cipher = await Task.Run(() => _engine.Encrypt(input, profile));
+            PlaygroundOutputBox.Text = cipher;
+            PlaygroundStatusText.Text = $"已使用「{profile.Name}」转换（共 {cipher.Length} 字符）";
+        }
+        catch (Exception ex)
+        {
+            PlaygroundStatusText.Text = $"转换失败：{ex.Message}";
+        }
+    }
+
+    private async void OnPlaygroundSmartClick(object sender, RoutedEventArgs e)
+    {
+        string input = PlaygroundInputBox.Text;
+        var profiles = AppSettings.Shared.Profiles.Select(p => p.Clone()).ToList();
+        Guid prefId = AppSettings.Shared.SelectedProfileId;
+        PassphraseProfile active = AppSettings.Shared.SelectedProfile.Clone();
+
+        PlaygroundStatusText.Text = "正在智能识别...";
+        MultiProfileAnalysis analysis = await Task.Run(() =>
+            _engine.AnalyzeForMultiProfile(input, profiles, prefId));
+
+        switch (analysis.Kind)
+        {
+            case MultiProfileAnalysisKind.Decrypted:
+                PlaygroundOutputBox.Text = analysis.Match!.Plaintext;
+                PlaygroundStatusText.Text = $"识别为暗语 → 匹配「{analysis.Match.Profile.Name}」还原成功";
+                break;
+            case MultiProfileAnalysisKind.NeedsEncryption:
+                try
+                {
+                    string cipher = await Task.Run(() => _engine.Encrypt(analysis.TextOrError!, active));
+                    PlaygroundOutputBox.Text = cipher;
+                    PlaygroundStatusText.Text = $"识别为明文 → 已使用「{active.Name}」加密";
+                }
+                catch (Exception ex)
+                {
+                    PlaygroundStatusText.Text = $"加密失败：{ex.Message}";
+                }
+                break;
+            case MultiProfileAnalysisKind.Error:
+                PlaygroundStatusText.Text = analysis.TextOrError ?? "无法处理输入内容";
+                break;
+        }
+    }
+
+    private void OnPlaygroundUseOutputClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(PlaygroundOutputBox.Text))
+        {
+            PlaygroundInputBox.Text = PlaygroundOutputBox.Text;
+            PlaygroundOutputBox.Text = "";
+            PlaygroundStatusText.Text = "已填入输入区，可点击「智能识别」验证还原效果";
+        }
+    }
+
+    private void OnPlaygroundCopyResultClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(PlaygroundOutputBox.Text))
+        {
+            SystemTextBridge.CopySensitiveText(PlaygroundOutputBox.Text, autoClearSeconds: 30);
+            PlaygroundStatusText.Text = "已复制结果（已开启剪贴板隐私保护，30 秒后自动清空）";
+        }
+    }
+
+    private static Brush MakeBrush(string hex) =>
+        (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
+}

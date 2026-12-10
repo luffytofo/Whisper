@@ -2,13 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**']
   pull_request:
   workflow_dispatch:
 
 jobs:
-  build-and-test:
-    name: macOS Test & Universal DMG Build
+  build-macos:
+    name: macOS Test & Universal DMG
     runs-on: macos-15
 
     steps:
@@ -46,4 +46,32 @@ jobs:
           path: |
             dist/Whisper.dmg
             dist/Whisper.dmg.sha256
+          retention-days: 14
+
+  build-windows:
+    name: Windows Test & Installer/Portable x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run 9-Stage Tests & Build Windows Setup/Portable
+        shell: pwsh
+        run: ./windows/installer/build_windows.ps1
+
+      - name: Upload Windows x64 Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Whisper-Windows-x64
+          path: |
+            dist/Whisper-Windows-x64-Setup.exe
+            dist/Whisper-Windows-x64-Setup.exe.sha256
+            dist/Whisper-Windows-x64-Portable.zip
+            dist/Whisper-Windows-x64-Portable.zip.sha256
           retention-days: 14

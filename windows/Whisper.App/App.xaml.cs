@@ -1,0 +1,249 @@
+using System.Threading;
+using System.Windows;
+using Whisper.Core;
+
+namespace Whisper.App;
+
+public partial class App : Application
+{
+    private const string MutexName = @"Local\Whisper.Windows.SingleInstance";
+    private const string ActivateEventName = @"Local\Whisper.Windows.ActivateEvent";
+
+    public static bool IsExiting { get; private set; }
+
+    private Mutex? _singleInstanceMutex;
+    private bool _ownsMutex;
+    private EventWaitHandle? _activateEvent;
+    private RegisteredWaitHandle? _activateWaitHandle;
+
+    private readonly GlobalHotKeyManager _hotKeyManager = new();
+    private readonly FloatingOverlayManager _overlayManager = new();
+    private readonly TrayIconManager _trayIconManager = new();
+    private readonly WhisperEngine _engine = new();
+
+    private SettingsWindow? _settingsWindow;
+    private bool _isProcessingHotKey;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        _singleInstanceMutex = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
+        _ownsMutex = createdNew;
+        if (!createdNew)
+        {
+            try
+            {
+                using EventWaitHandle existingEvent = EventWaitHandle.OpenExisting(ActivateEventName);
+                existingEvent.Set();
+            }
+            catch
+            {
+                // Best effort signal to existing instance
+            }
+            Shutdown(0);
+            return;
+        }
+
+        _activateEvent = new EventWaitHandle(initialState: false, EventResetMode.AutoReset, ActivateEventName);
+        _activateWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+            _activateEvent,
+            (_, _) => Dispatcher.BeginInvoke(() => OpenSettings(tabIndex: 0)),
+            null,
+            Timeout.Infinite,
+            executeOnlyOnce: false);
+
+        var settings = AppSettings.Shared;
+        settings.HotKeyChanged += SyncHotKeyRegistration;
+        settings.ProfilesChanged += TriggerBackgroundPrewarm;
+
+        _trayIconManager.OpenSettingsRequested += OpenSettings;
+        _trayIconManager.QuitRequested += QuitApplication;
+        _trayIconManager.Initialize();
+
+        SyncHotKeyRegistration();
+        TriggerBackgroundPrewarm();
+
+        bool startMinimized = e.Args.Any(arg =>
+            string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase));
+        if (!startMinimized)
+        {
+            OpenSettings(tabIndex: 0);
+        }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        IsExiting = true;
+        _activateWaitHandle?.Unregister(null);
+        _activateEvent?.Dispose();
+        _overlayManager.Dispose();
+        _hotKeyManager.Dispose();
+        _trayIconManager.Dispose();
+        AppSettings.Shared.FlushPendingSaves();
+        if (_ownsMutex)
+        {
+            _singleInstanceMutex?.ReleaseMutex();
+            _ownsMutex = false;
+        }
+        _singleInstanceMutex?.Dispose();
+        base.OnExit(e);
+    }
+
+    private void SyncHotKeyRegistration()
+    {
+        var settings = AppSettings.Shared;
+        if (settings.IsRecordingShortcut)
+        {
+            _hotKeyManager.Unregister();
+            return;
+        }
+
+        bool ok = _hotKeyManager.Register(
+            settings.HotKeyModifiers,
+            settings.HotKeyVk,
+            () => _ = HandleHotKeyTriggeredAsync());
+
+        if (!ok)
+        {
+            _overlayManager.ShowWarning($"快捷键 {settings.HotKeyDisplayString} 已被其他程序占用，请在设置中更换", null);
+        }
+        _trayIconManager.UpdateTooltip();
+    }
+
+    private void TriggerBackgroundPrewarm()
+    {
+        List<PassphraseProfile> snapshot = AppSettings.Shared.Profiles.Select(p => p.Clone()).ToList();
+        _ = Task.Run(() => _engine.Prewarm(snapshot));
+    }
+
+    private async Task HandleHotKeyTriggeredAsync()
+    {
+        var settings = AppSettings.Shared;
+        if (_isProcessingHotKey || settings.IsRecordingShortcut) return;
+
+        _isProcessingHotKey = true;
+        _overlayManager.Dismiss();
+
+        try
+        {
+            SelectionCapture? capture = await SystemTextBridge.CaptureSelectionAsync(
+                settings.HotKeyModifiers,
+                settings.HotKeyVk);
+
+            if (capture is null)
+            {
+                _overlayManager.ShowWarning(
+                    $"未检测到选中文字，请先选中文字再按 {settings.HotKeyDisplayString}",
+                    null);
+                return;
+            }
+
+            List<PassphraseProfile> profiles = settings.Profiles.Select(p => p.Clone()).ToList();
+            Guid prefId = settings.SelectedProfileId;
+
+            MultiProfileAnalysis analysis = await Task.Run(() =>
+                _engine.AnalyzeForMultiProfile(capture.Text, profiles, prefId));
+
+            switch (analysis.Kind)
+            {
+                case MultiProfileAnalysisKind.Decrypted:
+                    SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+                    string? badge = profiles.Count > 1 ? analysis.Match!.Profile.Name : null;
+                    _overlayManager.ShowDecrypted(analysis.Match!.Plaintext, badge, capture.AnchorRect);
+                    break;
+
+                case MultiProfileAnalysisKind.Error:
+                    SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+                    _overlayManager.ShowWarning(analysis.TextOrError ?? "解析失败", capture.AnchorRect);
+                    break;
+
+                case MultiProfileAnalysisKind.NeedsEncryption:
+                    string plaintext = analysis.TextOrError!;
+                    if (profiles.Count <= 1)
+                    {
+                        await PerformEncryptAndReplaceAsync(plaintext, settings.SelectedProfile.Clone(), capture);
+                    }
+                    else
+                    {
+                        _isProcessingHotKey = false;
+                        _overlayManager.ShowProfilePicker(
+                            profiles,
+                            prefId,
+                            capture.AnchorRect,
+                            onSelect: chosen => _ = PerformEncryptAfterPickerAsync(plaintext, chosen.Clone(), capture),
+                            onCancel: () => SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText));
+                        return;
+                    }
+                    break;
+            }
+        }
+        finally
+        {
+            _isProcessingHotKey = false;
+        }
+    }
+
+    private async Task PerformEncryptAfterPickerAsync(string plaintext, PassphraseProfile chosen, SelectionCapture capture)
+    {
+        if (_isProcessingHotKey) return;
+        _isProcessingHotKey = true;
+        try
+        {
+            await PerformEncryptAndReplaceAsync(plaintext, chosen, capture);
+        }
+        finally
+        {
+            _isProcessingHotKey = false;
+        }
+    }
+
+    private async Task PerformEncryptAndReplaceAsync(string plaintext, PassphraseProfile chosen, SelectionCapture capture)
+    {
+        var settings = AppSettings.Shared;
+        settings.SelectProfile(chosen.Id);
+
+        try
+        {
+            string disguised = await Task.Run(() => _engine.Encrypt(plaintext, chosen));
+            await SystemTextBridge.ReplaceSelectionAsync(
+                disguised,
+                capture.TargetHwnd,
+                capture.SavedClipboardText,
+                settings.HotKeyModifiers,
+                settings.HotKeyVk);
+
+            string? toastName = settings.Profiles.Count > 1 ? chosen.Name : null;
+            _overlayManager.ShowEncryptedToast(toastName, capture.AnchorRect);
+        }
+        catch (Exception ex)
+        {
+            SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+            _overlayManager.ShowWarning($"加密失败：{ex.Message}", capture.AnchorRect);
+        }
+    }
+
+    private void OpenSettings(int tabIndex)
+    {
+        if (_settingsWindow is null)
+        {
+            _settingsWindow = new SettingsWindow(tabIndex);
+            _settingsWindow.Show();
+        }
+        else
+        {
+            _settingsWindow.SelectTab(tabIndex);
+            if (!_settingsWindow.IsVisible) _settingsWindow.Show();
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+                _settingsWindow.WindowState = WindowState.Normal;
+        }
+        _settingsWindow.Activate();
+    }
+
+    private void QuitApplication()
+    {
+        IsExiting = true;
+        _settingsWindow?.Close();
+        Shutdown(0);
+    }
+}

@@ -13,6 +13,7 @@
   <a href="https://github.com/luffytofo/Whisper/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/luffytofo/Whisper/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" /></a>
   <a href="https://github.com/luffytofo/Whisper/releases"><img src="https://img.shields.io/github/v/release/luffytofo/Whisper?label=Release&style=flat-square&color=blue" alt="GitHub Release" /></a>
   <img src="https://img.shields.io/badge/macOS-13.0%2B%20(Universal)-0A84FF?style=flat-square&logo=apple&logoColor=white" alt="macOS Universal" />
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Crypto-ChaCha20--Poly1305%20%2B%20Argon2id-28A745?style=flat-square" alt="Crypto" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-orange?style=flat-square" alt="GPL-3.0 License" /></a>
 </p>
@@ -60,8 +61,9 @@
   - **日常防窥 / 防关键词过滤**：内置「默认通用」分组（`whisper-public-default-v1`），两位刚安装软件的好友无需提前对暗号即可开箱互通。
   - **高敏秘密传递**：支持一键生成 **140-bit 硬件真随机 Crockford Base32 密钥**（`wsp-XXXXXXX-...`）或设定自定义高强度口令，所有分组统一受 `64 MiB Argon2id` + `ChaCha20-Poly1305` 保护。
 - **零弹窗硬件加密保险箱 & 隐私剪贴板**
-  - 所有口令与分组名称使用本机硬件 `IOPlatformUUID` 经 `HKDF-SHA256` 派生密钥 + `ChaCha20-Poly1305` 加密落盘（`0600` 权限 `.bin` 文件），`.plist` 不存任何明文，拷贝到其他电脑无法解密，且**未来无论升级多少次都不会弹出系统钥匙串密码框**。
-  - 模拟粘贴与「复制原文 / 复制口令」均写入 `ConcealedType` / `TransientType` 隐私标记，防止第三方剪贴板历史工具偷录，并在 **30 秒后自动清空剪贴板**。
+  - **macOS**：所有口令与分组名称使用本机硬件 `IOPlatformUUID` 经 `HKDF-SHA256` 派生密钥 + `ChaCha20-Poly1305` 加密落盘（`0600` 权限 `.bin` 文件），`.plist` 不存任何明文，拷贝到其他电脑无法解密，且**未来无论升级多少次都不会弹出系统钥匙串密码框**。
+  - **Windows**：使用当前用户 **Windows DPAPI**（`CryptProtectData`）包裹随机 32 字节密钥 + `ChaCha20-Poly1305` 加密落盘至 `%LOCALAPPDATA%\Whisper\vault.v1.bin`，同样**零弹窗、换机/换账户不可解**。
+  - 模拟粘贴与「复制原文 / 复制口令」在双端均写入隐私防记录标记（macOS 为 `ConcealedType` / `TransientType`，Windows 阻断 `Win+V` 剪贴板历史与云剪贴板同步），并在 **30 秒后自动清空剪贴板**。
 
 ---
 
@@ -90,10 +92,7 @@
 
 ## 📦 下载与安装
 
-### 系统要求
-- **macOS 13.0 (Ventura) 及以上** — 通过 GitHub Actions 自动构建 **Universal 通用二进制（同时原生支持 Apple Silicon M 系列芯片与 Intel 芯片）**。
-
-### 安装步骤
+### macOS (macOS 13.0+ Universal · Apple Silicon & Intel)
 1. 前往 **[GitHub Releases 最新版本](https://github.com/luffytofo/Whisper/releases/latest)** 下载 `Whisper.dmg`（可顺手下载 `Whisper.dmg.sha256` 执行 `shasum -a 256 -c Whisper.dmg.sha256` 校验完整性）。
 2. 双击挂载 `.dmg` 后，将 `Whisper.app` 拖入「应用程序（`Applications`）」。
 3. **首次打开绕过未公证开源应用拦截（Gatekeeper）**：
@@ -103,8 +102,15 @@
      xattr -cr /Applications/Whisper.app
      ```
 4. **开启辅助功能权限**：
-   - 启动后按引导前往 **系统设置 → 隐私与安全性 → 辅助功能** 打开 `Whisper` 开关（用于读取选中文本、定位气泡位置与替换粘贴）。
+   - 启动后按引导前往 **系统设置 → 隐私与安全性 → 辅助功能** 打开 `Whisper` 开关（默认快捷键 `⌃⇧E`）。
    - 后续覆盖升级新版 `.app` 时，应用会自动清理失效的旧版本权限条目并提示重新开启，状态页实时变绿生效。
+
+### Windows (Windows 10 / 11 x64 · 无需单独安装 .NET 运行时)
+1. 前往 **[GitHub Releases 最新版本](https://github.com/luffytofo/Whisper/releases/latest)** 下载：
+   - **安装版**：`Whisper-Windows-x64-Setup.exe`（自动创建开始菜单与可选桌面快捷方式）
+   - **绿色便携版**：`Whisper-Windows-x64-Portable.zip`（解压单文件 `Whisper.exe` 即开即用）
+2. 由于本开源版本未购买付费 EV 代码签名证书，首次运行若遇 Windows SmartScreen 蓝屏拦截，点击 **「更多信息」→「仍要运行」** 即可。
+3. 启动后程序静默驻留右下角系统托盘，默认全局快捷键为 `Ctrl + Shift + E`（支持在设置页自定义并开启开机自启），与 macOS 客户端 **100% 密文互通**。
 
 ---
 
@@ -154,8 +160,8 @@ flowchart LR
 ```text
 .
 ├── .github/workflows/
-│   ├── ci.yml                # 每次 Push/PR 自动运行测试并构建 macOS Universal DMG
-│   └── release.yml           # 推送 v* Tag 自动发布 Release（Universal Whisper.dmg + SHA-256）
+│   ├── ci.yml                # 每次 Push/PR 并行验证 macOS + Windows 自测与全量打包
+│   └── release.yml           # 推送 v* Tag 自动双端构建并发布 DMG + EXE + Portable
 ├── docs/assets/              # README 图标、流程图与深色界面预览截图
 ├── macos/                    # macOS 客户端（SwiftUI + AppKit + Carbon + C99 Argon2id）
 │   ├── Package.swift
@@ -165,7 +171,13 @@ flowchart LR
 │   │   ├── WhisperApp/       # 菜单栏主程序、IOPlatformUUID 加密保险箱、悬浮窗与隐私剪贴板
 │   │   └── WhisperSelfTest/  # RFC 9106 官方向量与 8 项端到端自动化测试套件
 │   ├── Resources/
-│   └── scripts/              # build_app.sh / update_local.sh / build_dmg.sh
+│   └── scripts/              # build_app.sh / update_local.sh / build_dmg.sh / DMG 界面生成器
+├── windows/                  # Windows 客户端（.NET 8 原生 WPF + Win32 P/Invoke）
+│   ├── Whisper.sln
+│   ├── Whisper.Core/         # 纯托管 RFC 9106 Argon2id + RFC 8439 ChaCha20-Poly1305 + DPAPI 保险箱
+│   ├── Whisper.App/          # 系统托盘、全局热键、无焦点悬浮窗与 Win+V 隐私剪贴板
+│   ├── Whisper.SelfTest/     # 9 项自动化自测套件（含 RFC 9106 / RFC 8439 / DPAPI / 跨平台向量）
+│   └── installer/            # Inno Setup 脚本（Whisper.iss）与一键打包脚本 build_windows.ps1
 ├── spec/                     # 跨平台协议规范（Mac ↔ Windows 比特级互通基石）
 │   ├── PROTOCOL.md
 │   ├── vocabulary_4096.txt
@@ -175,14 +187,16 @@ flowchart LR
 ```
 
 - [x] **macOS 客户端**（macOS 13.0+ Universal：Apple Silicon & Intel）
-- [x] **跨平台协议规范与确定性测试向量**（`spec/`）
-- [ ] **Windows 客户端**（计划置入 `windows/` 目录，按 `spec/test_vectors.json` 与 macOS 双端互通）
+- [x] **Windows 客户端**（Windows 10 / 11 x64：单文件绿色便携版 + Setup 安装包，零外部依赖）
+- [x] **跨平台协议规范与确定性测试向量**（`spec/`，Mac ↔ Windows 比特级互通）
 
 ---
 
 ## 🛠 本地编译与 GitHub Actions 发布
 
 ### 本地命令行编译与测试
+
+**macOS：**
 ```bash
 # 1. 运行全部 8 项协议与加密自测（含 RFC 9106 Argon2id 官方向量校验）
 swift run --package-path macos --disable-sandbox WhisperSelfTest
@@ -194,9 +208,18 @@ swift run --package-path macos --disable-sandbox WhisperSelfTest
 UNIVERSAL=1 ./macos/scripts/build_dmg.sh
 ```
 
+**Windows (PowerShell)：**
+```powershell
+# 1. 运行全部 9 项协议、密码学与 DPAPI 保险箱自测
+dotnet run --project windows/Whisper.SelfTest/Whisper.SelfTest.csproj -c Release
+
+# 2. 一键打包单文件绿色便携版 (Portable.zip) 与安装版 (Setup.exe)
+./windows/installer/build_windows.ps1
+```
+
 ### GitHub Actions 自动编译与发布
-- **CI 持续集成（[ci.yml](./.github/workflows/ci.yml)）**：每次推送到 `main` 或提交 PR 时，自动在 `macos-15` Runner 上运行 `WhisperSelfTest`，打包 Universal `Whisper.dmg`，验证 `lipo` 双架构与签名完整性并上传构建产物。
-- **自动发布 Release（[release.yml](./.github/workflows/release.yml)）**：推送版本标签（例如执行 `git tag v1.2.0 && git push origin v1.2.0`）或在 Actions 页面手动点击触发，即可全自动编译发布带 `Whisper.dmg` 与 `Whisper.dmg.sha256` 的 GitHub Release。
+- **CI 持续集成（[ci.yml](./.github/workflows/ci.yml)）**：每次推送到 `main` / `feat/**` 或提交 PR 时，自动并行在 `macos-15` 与 `windows-latest` Runner 上运行全部端到端协议测试并产出 macOS Universal DMG 与 Windows 安装包/绿色版。
+- **自动发布 Release（[release.yml](./.github/workflows/release.yml)）**：推送版本标签（例如执行 `git tag v1.3.0 && git push origin v1.3.0`）或在 Actions 页面手动点击触发，即可全自动编译发布包含双端完整产物与 SHA-256 校验文件的一体化 GitHub Release。
 
 ---
 
