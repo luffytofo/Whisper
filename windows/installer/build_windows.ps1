@@ -7,7 +7,7 @@ $RepoRoot = Split-Path -Parent $WindowsDir
 $AppVersion = if ($env:APP_VERSION -and $env:APP_VERSION.Trim().Length -gt 0) {
     $env:APP_VERSION.Trim()
 } else {
-    "1.2.0"
+    "1.3.0"
 }
 
 $DistDir = Join-Path $RepoRoot "dist"

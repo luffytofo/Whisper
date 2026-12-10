@@ -678,7 +678,7 @@
                        Foreground="#6E7891" />
             <TextBlock x:Name="FooterVersionText"
                        DockPanel.Dock="Right"
-                       Text="v1.2.0"
+                       Text="v1.3.0"
                        FontSize="10.5"
                        Foreground="#6E7891" />
         </DockPanel>

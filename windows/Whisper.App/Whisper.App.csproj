@@ -9,7 +9,7 @@
     <AssemblyName>Whisper</AssemblyName>
     <ApplicationIcon>Assets\Whisper.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <AssemblyTitle>Whisper</AssemblyTitle>
     <Product>Whisper</Product>
     <Description>原生桌面级「纯汉字混淆」端到端加密聊天助手</Description>
