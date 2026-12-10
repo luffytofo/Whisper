@@ -572,15 +572,14 @@ public sealed class FloatingOverlayManager : IDisposable
         win.UpdateLayout();
 
         IntPtr winHwnd = new WindowInteropHelper(win).Handle;
-        DpiScale dpi = VisualTreeHelper.GetDpi(win);
-        int physW = Math.Max(40, (int)Math.Ceiling(win.ActualWidth * dpi.DpiScaleX));
-        int physH = Math.Max(30, (int)Math.Ceiling(win.ActualHeight * dpi.DpiScaleY));
-
         var centerPt = new Win32Interop.POINT
         {
             X = (anchorRect.Left + anchorRect.Right) / 2,
             Y = (anchorRect.Top + anchorRect.Bottom) / 2
         };
+        var (scaleX, scaleY) = Win32Interop.GetMonitorScale(centerPt);
+        int physW = Math.Max(40, (int)Math.Ceiling(win.ActualWidth * scaleX));
+        int physH = Math.Max(30, (int)Math.Ceiling(win.ActualHeight * scaleY));
         Win32Interop.RECT work = GetMonitorWorkArea(centerPt);
 
         int x;

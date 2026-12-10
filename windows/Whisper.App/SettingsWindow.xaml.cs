@@ -188,7 +188,10 @@ public partial class SettingsWindow : Window
         var s = AppSettings.Shared;
         PassphraseProfile profile = s.Profiles.FirstOrDefault(p => p.Id == _editingGroupId) ?? s.Profiles[0];
 
-        GroupNameBox.Text = profile.Name;
+        if (GroupNameBox.Text != profile.Name)
+        {
+            GroupNameBox.Text = profile.Name;
+        }
         if (GroupPassHiddenBox.Password != profile.Passphrase)
         {
             GroupPassHiddenBox.Password = profile.Passphrase;

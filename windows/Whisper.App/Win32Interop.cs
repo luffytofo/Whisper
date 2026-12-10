@@ -43,16 +43,27 @@ public static class Win32Interop
     public const uint GMEM_MOVEABLE = 0x0002;
 
     public const uint INPUT_KEYBOARD = 1;
+    public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const ushort VK_SHIFT = 0x10;
     public const ushort VK_CONTROL = 0x11;
     public const ushort VK_MENU = 0x12;
+    public const ushort VK_LSHIFT = 0xA0;
+    public const ushort VK_RSHIFT = 0xA1;
+    public const ushort VK_LCONTROL = 0xA2;
+    public const ushort VK_RCONTROL = 0xA3;
+    public const ushort VK_LMENU = 0xA4;
+    public const ushort VK_RMENU = 0xA5;
     public const ushort VK_LWIN = 0x5B;
     public const ushort VK_RWIN = 0x5C;
     public const ushort VK_ESCAPE = 0x1B;
     public const ushort VK_RETURN = 0x0D;
     public const ushort VK_UP = 0x26;
     public const ushort VK_DOWN = 0x28;
+
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const int ERROR_ACCESS_DENIED = 5;
+    private const int MDT_EFFECTIVE_DPI = 0;
 
     public const uint NIM_ADD = 0x00000000;
     public const uint NIM_MODIFY = 0x00000001;
@@ -248,11 +259,24 @@ public static class Win32Interop
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
     public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
+
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, [MarshalAs(UnmanagedType.LPArray), In] INPUT[] pInputs, int cbSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("user32.dll")]
     public static extern uint GetClipboardSequenceNumber();
@@ -349,5 +373,37 @@ public static class Win32Interop
         IntPtr style = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
         long newStyle = style.ToInt64() | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT;
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(newStyle));
+    }
+
+    public static (double ScaleX, double ScaleY) GetMonitorScale(POINT pt)
+    {
+        try
+        {
+            IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == 0 && dpiX > 0 && dpiY > 0)
+            {
+                return (dpiX / 96.0, dpiY / 96.0);
+            }
+        }
+        catch
+        {
+            // Fallback on older systems without shcore
+        }
+        return (1.0, 1.0);
+    }
+
+    public static bool IsTargetProcessElevated(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        _ = GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == 0) return false;
+
+        IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero)
+        {
+            return Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(hProc);
+        return false;
     }
 }

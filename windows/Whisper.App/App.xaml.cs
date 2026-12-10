@@ -127,18 +127,20 @@ public partial class App : Application
 
         try
         {
-            SelectionCapture? capture = await SystemTextBridge.CaptureSelectionAsync(
+            SelectionCaptureResult result = await SystemTextBridge.CaptureSelectionAsync(
                 settings.HotKeyModifiers,
                 settings.HotKeyVk);
 
-            if (capture is null)
+            if (result.Capture is null)
             {
-                _overlayManager.ShowWarning(
-                    $"未检测到选中文字，请先选中文字再按 {settings.HotKeyDisplayString}",
-                    null);
+                string warnMsg = result.TargetMayBeElevated
+                    ? "目标窗口以管理员权限运行，请右键以管理员身份启动 Whisper"
+                    : $"未检测到选中文字，请先选中文字再按 {settings.HotKeyDisplayString}";
+                _overlayManager.ShowWarning(warnMsg, null);
                 return;
             }
 
+            SelectionCapture capture = result.Capture;
             List<PassphraseProfile> profiles = settings.Profiles.Select(p => p.Clone()).ToList();
             Guid prefId = settings.SelectedProfileId;
 
@@ -150,19 +152,20 @@ public partial class App : Application
                 case MultiProfileAnalysisKind.Decrypted:
                     SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
                     string? badge = profiles.Count > 1 ? analysis.Match!.Profile.Name : null;
-                    _overlayManager.ShowDecrypted(analysis.Match!.Plaintext, badge, capture.AnchorRect);
+                    _overlayManager.ShowDecrypted(analysis.Match!.Plaintext, badge, capture.CursorAnchorRect);
                     break;
 
                 case MultiProfileAnalysisKind.Error:
                     SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
-                    _overlayManager.ShowWarning(analysis.TextOrError ?? "解析失败", capture.AnchorRect);
+                    _overlayManager.ShowWarning(analysis.TextOrError ?? "解析失败", capture.CursorAnchorRect);
                     break;
 
                 case MultiProfileAnalysisKind.NeedsEncryption:
                     string plaintext = analysis.TextOrError!;
+                    Win32Interop.RECT sendAnchor = capture.CaretAnchorRect ?? capture.CursorAnchorRect;
                     if (profiles.Count <= 1)
                     {
-                        await PerformEncryptAndReplaceAsync(plaintext, settings.SelectedProfile.Clone(), capture);
+                        await PerformEncryptAndReplaceAsync(plaintext, settings.SelectedProfile.Clone(), capture, sendAnchor);
                     }
                     else
                     {
@@ -170,8 +173,8 @@ public partial class App : Application
                         _overlayManager.ShowProfilePicker(
                             profiles,
                             prefId,
-                            capture.AnchorRect,
-                            onSelect: chosen => _ = PerformEncryptAfterPickerAsync(plaintext, chosen.Clone(), capture),
+                            sendAnchor,
+                            onSelect: chosen => _ = PerformEncryptAfterPickerAsync(plaintext, chosen.Clone(), capture, sendAnchor),
                             onCancel: () => SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText));
                         return;
                     }
@@ -184,13 +187,13 @@ public partial class App : Application
         }
     }
 
-    private async Task PerformEncryptAfterPickerAsync(string plaintext, PassphraseProfile chosen, SelectionCapture capture)
+    private async Task PerformEncryptAfterPickerAsync(string plaintext, PassphraseProfile chosen, SelectionCapture capture, Win32Interop.RECT sendAnchor)
     {
         if (_isProcessingHotKey) return;
         _isProcessingHotKey = true;
         try
         {
-            await PerformEncryptAndReplaceAsync(plaintext, chosen, capture);
+            await PerformEncryptAndReplaceAsync(plaintext, chosen, capture, sendAnchor);
         }
         finally
         {
@@ -198,7 +201,7 @@ public partial class App : Application
         }
     }
 
-    private async Task PerformEncryptAndReplaceAsync(string plaintext, PassphraseProfile chosen, SelectionCapture capture)
+    private async Task PerformEncryptAndReplaceAsync(string plaintext, PassphraseProfile chosen, SelectionCapture capture, Win32Interop.RECT sendAnchor)
     {
         var settings = AppSettings.Shared;
         settings.SelectProfile(chosen.Id);
@@ -214,12 +217,12 @@ public partial class App : Application
                 settings.HotKeyVk);
 
             string? toastName = settings.Profiles.Count > 1 ? chosen.Name : null;
-            _overlayManager.ShowEncryptedToast(toastName, capture.AnchorRect);
+            _overlayManager.ShowEncryptedToast(toastName, sendAnchor);
         }
         catch (Exception ex)
         {
             SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
-            _overlayManager.ShowWarning($"加密失败：{ex.Message}", capture.AnchorRect);
+            _overlayManager.ShowWarning($"加密失败：{ex.Message}", sendAnchor);
         }
     }
 

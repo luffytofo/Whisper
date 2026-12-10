@@ -219,9 +219,9 @@ public sealed class TrayIconManager : IDisposable
             ? mi.rcWork
             : new Win32Interop.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
 
-        DpiScale dpi = VisualTreeHelper.GetDpi(win);
-        int physW = (int)Math.Ceiling(win.ActualWidth * dpi.DpiScaleX);
-        int physH = (int)Math.Ceiling(win.ActualHeight * dpi.DpiScaleY);
+        var (scaleX, scaleY) = Win32Interop.GetMonitorScale(cursor);
+        int physW = (int)Math.Ceiling(win.ActualWidth * scaleX);
+        int physH = (int)Math.Ceiling(win.ActualHeight * scaleY);
 
         int x = Math.Clamp(cursor.X - physW / 2, work.Left + 8, Math.Max(work.Left + 8, work.Right - physW - 8));
         int y = cursor.Y - physH - 6;

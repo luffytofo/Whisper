@@ -8,8 +8,13 @@ namespace Whisper.App;
 public sealed record SelectionCapture(
     string Text,
     IntPtr TargetHwnd,
-    Win32Interop.RECT AnchorRect,
+    Win32Interop.RECT CursorAnchorRect,
+    Win32Interop.RECT? CaretAnchorRect,
     string? SavedClipboardText);
+
+public sealed record SelectionCaptureResult(
+    SelectionCapture? Capture,
+    bool TargetMayBeElevated);
 
 /// <summary>
 /// Captures &amp; replaces selected text across Windows desktop apps (including WeChat PC) via
@@ -25,10 +30,11 @@ public static class SystemTextBridge
     private static readonly uint CfCanUploadCloud =
         Win32Interop.RegisterClipboardFormat("CanUploadToCloudClipboard");
 
-    public static async Task<SelectionCapture?> CaptureSelectionAsync(uint hotKeyModifiers, uint hotKeyVk)
+    public static async Task<SelectionCaptureResult> CaptureSelectionAsync(uint hotKeyModifiers, uint hotKeyVk)
     {
         IntPtr targetHwnd = Win32Interop.GetForegroundWindow();
-        Win32Interop.RECT anchorRect = ComputeAnchorRect(targetHwnd);
+        Win32Interop.RECT cursorAnchor = ComputeCursorAnchorRect();
+        Win32Interop.RECT? caretAnchor = ComputeCaretAnchorRect(targetHwnd);
         string? savedText = TryReadClipboardUnicodeText();
         uint beforeSeq = Win32Interop.GetClipboardSequenceNumber();
 
@@ -56,10 +62,13 @@ public static class SystemTextBridge
         if (string.IsNullOrEmpty(copiedText))
         {
             RestoreClipboardText(savedText);
-            return null;
+            bool elevated = Win32Interop.IsTargetProcessElevated(targetHwnd);
+            return new SelectionCaptureResult(null, elevated);
         }
 
-        return new SelectionCapture(copiedText, targetHwnd, anchorRect, savedText);
+        return new SelectionCaptureResult(
+            new SelectionCapture(copiedText, targetHwnd, cursorAnchor, caretAnchor, savedText),
+            TargetMayBeElevated: false);
     }
 
     public static async Task ReplaceSelectionAsync(
@@ -123,7 +132,7 @@ public static class SystemTextBridge
 
     // MARK: - Anchor Computation (Physical Pixels)
 
-    private static Win32Interop.RECT ComputeAnchorRect(IntPtr foregroundHwnd)
+    private static Win32Interop.RECT? ComputeCaretAnchorRect(IntPtr foregroundHwnd)
     {
         if (foregroundHwnd != IntPtr.Zero)
         {
@@ -136,28 +145,37 @@ public static class SystemTextBridge
                 };
                 if (Win32Interop.GetGUIThreadInfo(tid, ref info) && info.hwndCaret != IntPtr.Zero)
                 {
-                    var topLeft = new Win32Interop.POINT { X = info.rcCaret.Left, Y = info.rcCaret.Top };
-                    var botRight = new Win32Interop.POINT { X = info.rcCaret.Right, Y = info.rcCaret.Bottom };
-                    if (Win32Interop.ClientToScreen(info.hwndCaret, ref topLeft) &&
-                        Win32Interop.ClientToScreen(info.hwndCaret, ref botRight))
+                    int caretH = info.rcCaret.Bottom - info.rcCaret.Top;
+                    // Reject zeroed/uninitialized carets reported by non-editable chat bubble controls
+                    if (caretH >= 8 && caretH <= 280 && (info.rcCaret.Left > 0 || info.rcCaret.Top > 0))
                     {
-                        int w = Math.Max(16, botRight.X - topLeft.X);
-                        int h = Math.Max(18, botRight.Y - topLeft.Y);
-                        if (h <= 280)
+                        var topLeft = new Win32Interop.POINT { X = info.rcCaret.Left, Y = info.rcCaret.Top };
+                        var botRight = new Win32Interop.POINT { X = info.rcCaret.Right, Y = info.rcCaret.Bottom };
+                        if (Win32Interop.ClientToScreen(info.hwndCaret, ref topLeft) &&
+                            Win32Interop.ClientToScreen(info.hwndCaret, ref botRight))
                         {
-                            return new Win32Interop.RECT
+                            int w = Math.Max(16, botRight.X - topLeft.X);
+                            int h = Math.Max(18, botRight.Y - topLeft.Y);
+                            if (h <= 280)
                             {
-                                Left = topLeft.X,
-                                Top = topLeft.Y,
-                                Right = topLeft.X + w,
-                                Bottom = topLeft.Y + h
-                            };
+                                return new Win32Interop.RECT
+                                {
+                                    Left = topLeft.X,
+                                    Top = topLeft.Y,
+                                    Right = topLeft.X + w,
+                                    Bottom = topLeft.Y + h
+                                };
+                            }
                         }
                     }
                 }
             }
         }
+        return null;
+    }
 
+    private static Win32Interop.RECT ComputeCursorAnchorRect()
+    {
         if (Win32Interop.GetCursorPos(out var pt))
         {
             return new Win32Interop.RECT
@@ -181,56 +199,84 @@ public static class SystemTextBridge
         {
             bool held =
                 (triggerVk > 0 && IsKeyDown((int)triggerVk)) ||
-                ((hotKeyMods & Win32Interop.MOD_SHIFT) != 0 && IsKeyDown(Win32Interop.VK_SHIFT)) ||
-                ((hotKeyMods & Win32Interop.MOD_ALT) != 0 && IsKeyDown(Win32Interop.VK_MENU)) ||
-                ((hotKeyMods & Win32Interop.MOD_WIN) != 0 && (IsKeyDown(Win32Interop.VK_LWIN) || IsKeyDown(Win32Interop.VK_RWIN)));
+                ((hotKeyMods & Win32Interop.MOD_SHIFT) != 0 &&
+                    (IsKeyDown(Win32Interop.VK_SHIFT) || IsKeyDown(Win32Interop.VK_LSHIFT) || IsKeyDown(Win32Interop.VK_RSHIFT))) ||
+                ((hotKeyMods & Win32Interop.MOD_ALT) != 0 &&
+                    (IsKeyDown(Win32Interop.VK_MENU) || IsKeyDown(Win32Interop.VK_LMENU) || IsKeyDown(Win32Interop.VK_RMENU))) ||
+                ((hotKeyMods & Win32Interop.MOD_WIN) != 0 &&
+                    (IsKeyDown(Win32Interop.VK_LWIN) || IsKeyDown(Win32Interop.VK_RWIN)));
             if (!held) break;
             Thread.Sleep(12);
             waited += 12;
         }
 
-        // Send clean key-ups for modifiers that might confuse Ctrl+C/Ctrl+V
-        var release = new List<Win32Interop.INPUT>(4);
-        if (IsKeyDown(Win32Interop.VK_SHIFT)) release.Add(MakeKeyInput(Win32Interop.VK_SHIFT, keyUp: true));
-        if (IsKeyDown(Win32Interop.VK_MENU)) release.Add(MakeKeyInput(Win32Interop.VK_MENU, keyUp: true));
-        if (IsKeyDown(Win32Interop.VK_LWIN)) release.Add(MakeKeyInput(Win32Interop.VK_LWIN, keyUp: true));
-        if (IsKeyDown(Win32Interop.VK_RWIN)) release.Add(MakeKeyInput(Win32Interop.VK_RWIN, keyUp: true));
+        // Send clean key-ups for any left/right modifiers still held so Ctrl+C / Ctrl+V aren't corrupted
+        ushort[] checkKeys =
+        {
+            Win32Interop.VK_LSHIFT,
+            Win32Interop.VK_RSHIFT,
+            Win32Interop.VK_SHIFT,
+            Win32Interop.VK_LMENU,
+            Win32Interop.VK_RMENU,
+            Win32Interop.VK_MENU,
+            Win32Interop.VK_LWIN,
+            Win32Interop.VK_RWIN
+        };
+        var release = new List<Win32Interop.INPUT>(8);
+        foreach (ushort vk in checkKeys)
+        {
+            if (IsKeyDown(vk)) release.Add(MakeKeyInput(vk, keyUp: true));
+        }
         if (release.Count > 0)
         {
             Win32Interop.SendInput((uint)release.Count, release.ToArray(), Marshal.SizeOf<Win32Interop.INPUT>());
         }
-        Thread.Sleep(14);
+        Thread.Sleep(15);
     }
 
     private static bool IsKeyDown(int vk) => (Win32Interop.GetAsyncKeyState(vk) & 0x8000) != 0;
 
     private static void SendCtrlCombo(ushort vkLetter)
     {
-        var inputs = new[]
+        var down = new[]
         {
-            MakeKeyInput(Win32Interop.VK_CONTROL, keyUp: false),
-            MakeKeyInput(vkLetter, keyUp: false),
-            MakeKeyInput(vkLetter, keyUp: true),
-            MakeKeyInput(Win32Interop.VK_CONTROL, keyUp: true)
+            MakeKeyInput(Win32Interop.VK_LCONTROL, keyUp: false),
+            MakeKeyInput(vkLetter, keyUp: false)
         };
-        Win32Interop.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Win32Interop.INPUT>());
+        var up = new[]
+        {
+            MakeKeyInput(vkLetter, keyUp: true),
+            MakeKeyInput(Win32Interop.VK_LCONTROL, keyUp: true)
+        };
+        int size = Marshal.SizeOf<Win32Interop.INPUT>();
+        Win32Interop.SendInput((uint)down.Length, down, size);
+        Thread.Sleep(15);
+        Win32Interop.SendInput((uint)up.Length, up, size);
     }
 
-    private static Win32Interop.INPUT MakeKeyInput(ushort vk, bool keyUp) => new()
+    private static Win32Interop.INPUT MakeKeyInput(ushort vk, bool keyUp)
     {
-        type = Win32Interop.INPUT_KEYBOARD,
-        U = new Win32Interop.InputUnion
+        uint flags = keyUp ? Win32Interop.KEYEVENTF_KEYUP : 0u;
+        if (vk is Win32Interop.VK_RCONTROL or Win32Interop.VK_RMENU or Win32Interop.VK_LWIN or Win32Interop.VK_RWIN)
         {
-            ki = new Win32Interop.KEYBDINPUT
-            {
-                wVk = vk,
-                wScan = 0,
-                dwFlags = keyUp ? Win32Interop.KEYEVENTF_KEYUP : 0,
-                time = 0,
-                dwExtraInfo = UIntPtr.Zero
-            }
+            flags |= Win32Interop.KEYEVENTF_EXTENDEDKEY;
         }
-    };
+        return new Win32Interop.INPUT
+        {
+            type = Win32Interop.INPUT_KEYBOARD,
+            U = new Win32Interop.InputUnion
+            {
+                ki = new Win32Interop.KEYBDINPUT
+                {
+                    wVk = vk,
+                    wScan = (ushort)Win32Interop.MapVirtualKeyW(vk, 0),
+                    dwFlags = flags,
+                    time = 0,
+                    dwExtraInfo = UIntPtr.Zero
+                }
+            }
+        };
+    }
 
     // MARK: - Win32 Clipboard with Privacy History Suppression
 
