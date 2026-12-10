@@ -5,8 +5,8 @@
 <h1 align="center">Whisper</h1>
 
 <p align="center">
-  <strong>原生桌面级「纯汉字混淆」端到端加密聊天助手</strong><br />
-  选中文本按下单一全局快捷键（<code>⌃⇧E</code>），发送原地替换为端正汉字暗语，接收在气泡正上方悬浮弹出原文
+  <strong>原生跨平台「多样式文本伪装」端到端加密聊天助手</strong><br />
+  选中文本按下单一全局快捷键（macOS <code>⌃⇧E</code> / Windows <code>Ctrl+Shift+E</code>），发送原地替换为自选伪装密文，接收在气泡正上方自动识别并悬浮弹出原文
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 ---
 
-**Whisper** 是一款轻量、驻留菜单栏的原生桌面加密通信工具，专为**微信等即时通讯客户端**的日常与高敏对话场景设计：无需更换聊天工具，不往服务器发送任何请求，完全在本地完成基于共享口令的强加盐认证加密与端正汉字编码伪装。
+**Whisper** 是一款轻量、驻留菜单栏 / 系统托盘的原生桌面加密通信工具（支持 **macOS Universal** 与 **Windows x64** 跨端互通），专为**微信等即时通讯客户端**的日常与高敏对话场景设计：无需更换聊天工具，不往服务器发送任何请求，完全在本地完成基于共享口令的强加盐认证加密与 **5 种高密度紧凑文本伪装**（端正汉字、隐蔽无前缀、真实 `UTF-8 → GBK` 损坏乱码、接口 `tk_` Token、日常 Emoji 串）。
 
 ## 📸 一图看懂交互流程
 
@@ -39,8 +39,8 @@
 
 | 使用角色 | 操作步骤 | Whisper 自动行为 |
 | --- | --- | --- |
-| **发送方** | 输入框打字 → 拖选或 `⌘A` 全选 → 按 `⌃⇧E` | 原封不动保留 `@某人` 提醒，正文**原地替换为端正汉字密文**；多分组下弹出无焦点选单（支持 `1–9` 秒选） |
-| **接收方** | 双击或拖选对方消息气泡 → 按 `⌃⇧E` | **自动遍历所有本地口令分组**（兼容带 `·` 与无 `·` 密文），在消息气泡**正上方**悬浮显示「原文」弹窗 |
+| **发送方** | 输入框打字 → 拖选或全选（`⌘A` / `Ctrl+A`）→ 按快捷键 | 原封不动保留 `@某人` 提醒，正文**原地替换为该分组配置的伪装密文**；多分组下弹出无焦点选单（支持 `1–9` 秒选） |
+| **接收方** | 双击或拖选对方消息气泡 → 按快捷键 | **自动识别 5 种伪装样式并遍历本地全部口令分组**（发送与接收样式不同也可互通），在消息气泡**正上方**悬浮显示「原文」弹窗 |
 
 > **典型加密效果示例**（明文：`今晚老地方见，别迟到！`，底层同为 `Argon2id + ChaCha20-Poly1305`；**发送自选外观，接收端全自动识别跨样式互通**）：
 > - **纯汉字 · 经典标记**（36 字）：`·阿彻拱际旅跑怂无烙杆舀擞慰扇翔撒薇龋虞咦葭颇香蜕磅个泡瀑筏荧然鸳斗掖终`
@@ -68,8 +68,8 @@
   - **无需切换加密/解密按键**：同一快捷键自动判断选区是普通明文还是暗语密文。多分组模式下仅在发送加密时弹出轻量分组选单（支持数字键 `1–9` / 方向键 `↑↓` / `↩`），接收解密时全自动匹配所有已保存口令。
 - **无损保留微信 `@某人` 群聊提醒**
   - 精准识别微信原生 `@昵称 `（含 `U+2005` 特殊空格、中英文标点、Emoji）与手打 `@某人`，同时智能区分邮箱地址（如 `user@company.com` 仍会正常加密，绝不泄露）。
-- **4,096 端正全宽常用汉字词表 + 可选「无 `·` 隐蔽模式」**
-  - 严格剔除 `讠` `氵` `钅` 等半宽偏旁部首及生僻负向字，每个字符均为工整全宽常用简体字；支持按分组开启**纯汉字无特征模式**（省略开头 `·`），彻底消除正则表达式一键拦截特征。
+- **五种高密度紧凑伪装样式（发送自选外观，接收统一无感解码）**
+  - 按口令分组自由切换 **纯汉字 · 经典标记**、**纯汉字 · 隐蔽无前缀**（消除固定前缀正则特征）、**仿真乱码 · `U+FFFD`**（独立 4,096 真实 `UTF-8 → GBK` 繁僻错码表 + `锘 / 锟斤拷 / U+FFFD`）、**技术参数 · `tk_` Token**（仅含 `[A-Za-z0-9_]`，微信双击一键整段全选）及 **日常表情串 · Emoji 256**；收发双方即使选了不同样式也能 100% 自动匹配还原，并可在「试炼场」中一键切换预览。
 - **分场景口令分级：兼顾零门槛与军工级秘密通信**
   - **日常防窥 / 防关键词过滤**：内置「默认通用」分组（`whisper-public-default-v1`），两位刚安装软件的好友无需提前对暗号即可开箱互通。
   - **高敏秘密传递**：支持一键生成 **140-bit 硬件真随机 Crockford Base32 密钥**（`wsp-XXXXXXX-...`）或设定自定义高强度口令，所有分组统一受 `64 MiB Argon2id` + `ChaCha20-Poly1305` 保护。
@@ -143,8 +143,8 @@ flowchart LR
     Pad --> AEAD["RFC 8439 ChaCha20-Poly1305<br/>AAD = Whisper.v1 · 128-bit Tag"]
     HKDF --> AEAD
 
-    AEAD --> Mask["SHA-256 比特流噪声掩码"]
-    Mask --> Hanzi["4,096 端正汉字词表 (12 bits/字)<br/>输出 ·密文 或 纯汉字密文"]
+    AEAD --> Mask["SHA-256 比特流 / 字节流噪声掩码"]
+    Mask --> Disguise["DisguiseCodec 五种紧凑伪装<br/>·汉字 / 无·汉字 / GBK 损坏乱码 / tk_Token / Emoji"]
 ```
 
 ### 协议核心参数
@@ -165,7 +165,7 @@ flowchart LR
 | **自定口头口令** | 熟人私聊、日常防审查 | 受 `64 MiB Argon2id` 保护，建议采用 10 位以上混合短语避免弱口令 |
 | **「随机生成高强密钥」** | 高敏信息传递、对抗长期离线破解 | 由 `SecRandomCopyBytes` 生成的 `140-bit` 无偏随机密钥，暴力穷举在算力上不可行 |
 
-> 📖 完整协议规范与确定性跨语言测试向量见：[spec/PROTOCOL.md](./spec/PROTOCOL.md) · [spec/vocabulary_4096.txt](./spec/vocabulary_4096.txt) · [spec/test_vectors.json](./spec/test_vectors.json)
+> 📖 完整协议规范、冻结词表与跨语言测试向量见：[spec/PROTOCOL.md](./spec/PROTOCOL.md) · [spec/vocabulary_4096.txt](./spec/vocabulary_4096.txt) · [spec/mojibake_4096.txt](./spec/mojibake_4096.txt) · [spec/emoji_256.txt](./spec/emoji_256.txt) · [spec/test_vectors.json](./spec/test_vectors.json)
 
 ---
 
@@ -181,7 +181,7 @@ flowchart LR
 │   ├── Package.swift
 │   ├── Sources/
 │   │   ├── CArgon2/          # 零外部依赖便携式 C99 RFC 9106 Argon2id + BLAKE2b
-│   │   ├── WhisperCore/      # 核心加密、CompactCJK、4096 词表与 @提及分段
+│   │   ├── WhisperCore/      # 核心加密、CompactCJK、DisguiseCodec 五样式编解码与 @提及分段
 │   │   ├── WhisperApp/       # 菜单栏主程序、IOPlatformUUID 加密保险箱、悬浮窗与隐私剪贴板
 │   │   └── WhisperSelfTest/  # RFC 9106 官方向量与 8 项端到端自动化测试套件
 │   ├── Resources/
@@ -194,8 +194,10 @@ flowchart LR
 │   └── installer/            # Inno Setup 脚本（Whisper.iss）与一键打包脚本 build_windows.ps1
 ├── spec/                     # 跨平台协议规范（Mac ↔ Windows 比特级互通基石）
 │   ├── PROTOCOL.md
-│   ├── vocabulary_4096.txt
-│   └── test_vectors.json
+│   ├── vocabulary_4096.txt   # 4,096 端正简体汉字词表
+│   ├── mojibake_4096.txt     # 4,096 真实 UTF-8 → GBK 错码繁僻字表
+│   ├── emoji_256.txt         # 256 跨端单码点常见 Emoji 词表
+│   └── test_vectors.json     # 5 种编码样式确定性跨端校验向量
 ├── LICENSE                   # GNU General Public License v3.0
 └── README.md
 ```
@@ -232,8 +234,8 @@ dotnet run --project windows/Whisper.SelfTest/Whisper.SelfTest.csproj -c Release
 ```
 
 ### GitHub Actions 自动编译与发布
-- **CI 持续集成（[ci.yml](./.github/workflows/ci.yml)）**：每次推送到 `main` / `feat/**` 或提交 PR 时，自动并行在 `macos-15` 与 `windows-latest` Runner 上运行全部端到端协议测试并产出 macOS Universal DMG 与 Windows 安装包/绿色版。
-- **自动发布 Release（[release.yml](./.github/workflows/release.yml)）**：推送版本标签（例如执行 `git tag v1.3.0 && git push origin v1.3.0`）或在 Actions 页面手动点击触发，即可全自动编译发布包含双端完整产物与 SHA-256 校验文件的一体化 GitHub Release。
+- **CI 持续集成（[ci.yml](./.github/workflows/ci.yml)）**：每次推送到 `main` / `feat/**` 或提交 PR 时，自动并行在 `macos-15-intel` 与 `windows-latest` Runner 上运行全部端到端协议测试并产出 macOS Universal DMG 与 Windows 安装包/绿色版。
+- **自动发布 Release（[release.yml](./.github/workflows/release.yml)）**：推送版本标签（例如执行 `git tag v1.4.0 && git push origin v1.4.0`）或在 Actions 页面手动点击触发，即可全自动编译发布包含双端完整产物与 SHA-256 校验文件的一体化 GitHub Release。
 
 ---
 
