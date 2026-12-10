@@ -213,9 +213,9 @@ public partial class SettingsWindow : Window
         {
             SecurityBannerBorder.Background = MakeBrush("#282114");
             SecurityBannerBorder.BorderBrush = MakeBrush("#664A19");
-            SecurityBadgeText.Text = "⚠ 公开默认口令 · 仅防窥";
+            SecurityBadgeText.Text = "⚠ 公开默认口令 · 仅防肩窥";
             SecurityBadgeText.Foreground = MakeBrush("#FBBF24");
-            SecurityHintText.Text = "口令 whisper-public-default-v1 已在开源代码中公开，仅适合日常防窥与关键词屏蔽；敏感对话请生成强密钥。";
+            SecurityHintText.Text = "口令 whisper-public-default-v1 已在开源代码中公开，仅适合日常防旁人肩窥与上手体验；个人私密对话请生成强密钥。";
         }
         else if (profile.HasHighEntropyKeyFormat)
         {
@@ -517,7 +517,7 @@ public partial class SettingsWindow : Window
         {
             case MultiProfileAnalysisKind.Decrypted:
                 PlaygroundOutputBox.Text = analysis.Match!.Plaintext;
-                PlaygroundStatusText.Text = $"识别为暗语 → 匹配「{analysis.Match.Profile.Name}」还原成功";
+                PlaygroundStatusText.Text = $"识别为加密文本 → 匹配「{analysis.Match.Profile.Name}」还原成功";
                 break;
             case MultiProfileAnalysisKind.NeedsEncryption:
                 try

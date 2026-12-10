@@ -14,10 +14,10 @@ public enum EncodingStyle: String, Codable, CaseIterable, Equatable, Sendable {
     public var displayName: String {
         switch self {
         case .hanziDot: return "纯汉字 · 经典标记"
-        case .hanziStealth: return "纯汉字 · 隐蔽无前缀"
-        case .mojibake: return "仿真乱码 · U+FFFD"
-        case .techToken: return "技术参数 · tk_ Token"
-        case .emoji: return "日常表情串 · Emoji"
+        case .hanziStealth: return "纯汉字 · 极简无前缀"
+        case .mojibake: return "乱码风格 · U+FFFD"
+        case .techToken: return "技术参数 · tk_ 字符串"
+        case .emoji: return "趣味表情 · Emoji"
         }
     }
 
@@ -33,11 +33,11 @@ public enum EncodingStyle: String, Codable, CaseIterable, Equatable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .hanziDot: return "开头带「·」+ 端正汉字（最短 26 字）· 接收全自动识别"
-        case .hanziStealth: return "无「·」纯汉字（最短 25 字，防前缀特征）· 接收全自动识别"
-        case .mojibake: return "真实 GBK 损坏乱码（锘 / 锟斤拷 / \u{FFFD}）· 接收全自动识别"
-        case .techToken: return "伪装接口参数 tk_…（双击整段全选）· 接收全自动识别"
-        case .emoji: return "纯日常 Emoji 表情串（最短 36 个）· 接收全自动识别"
+        case .hanziDot: return "带「·」端正汉字（最短 26 字）· 自动识别"
+        case .hanziStealth: return "无「·」极简纯汉字（最短 25 字）· 自动识别"
+        case .mojibake: return "GBK 错码风格（锘 / 锟斤拷 / \u{FFFD}）· 自动识别"
+        case .techToken: return "类接口参数 tk_…（双击全选）· 自动识别"
+        case .emoji: return "256 日常 Emoji 编码（最短 36 个）· 自动识别"
         }
     }
 }

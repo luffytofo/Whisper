@@ -13,7 +13,7 @@
 | 消息密钥扩展 | **RFC 5869 `HKDF-SHA256`** | `IKM = masterKey (32B)`，`salt = nonce (12B)`，`info = "Whisper.v1.ChaCha20Poly1305.Key"`，输出 `32B` |
 | 认证加密 (AEAD) | **RFC 8439 `ChaCha20-Poly1305`** | `nonce = 12 bytes (96-bit CSPRNG)`，`tag = 16 bytes (128-bit)`，`AAD = "Whisper.v1"` |
 | 外层噪声掩码 | `SHA-256(nonce \|\| "Whisper.v1.BitMask" \|\| BE32(counter))` | 对 Nonce 之后的密文、Tag 与 `10*` 填充比特流进行异或掩码 |
-| 公开默认口令 | UTF-8 `"whisper-public-default-v1"` | 仅用于非敏感日常防窥/防关键词过滤；高敏会话须使用 `140-bit` 随机密钥或自定义强口令 |
+| 公开默认口令 | UTF-8 `"whisper-public-default-v1"` | 仅用于日常防旁人肩窥与上手体验；个人私密会话须使用 `140-bit` 随机密钥或自定义强口令 |
 
 > **为什么引入 Argon2id + HKDF？**
 > - 每个口令组只需在本地内存缓存派生一次 `masterKey`，按全局快捷键时通过轻量 `HKDF-SHA256` 瞬间生成每条消息独立的 `messageKey`，兼顾零延迟体验与抗 GPU/ASIC 集群爆破能力。
@@ -52,9 +52,9 @@ plaintext   = [header (1B)] || rawBody || CSPRNG_random_bytes(padLen)
 
 ---
 
-## 4. 外层紧凑编码伪装样式 (`DisguiseCodec`)
+## 4. 外层紧凑文本编码风格 (`DisguiseCodec`)
 
-加密后得到 `SaltedBitStream`：`packet = nonce (12B) || ciphertext (8*k B) || tag (16B)`，总长按 8 字节步进（最短 `36 bytes`：`36, 44, 52, ...`）。外层支持 **5 种高信息密度编码样式**，同一口令下**发送端自选样式、接收端全自动识别并无感解码**：
+加密后得到 `SaltedBitStream`：`packet = nonce (12B) || ciphertext (8*k B) || tag (16B)`，总长按 8 字节步进（最短 `36 bytes`：`36, 44, 52, ...`）。外层支持 **5 种高信息密度文本编码风格**，同一口令下**发送端自选风格、接收端全自动识别并无感解码**：
 
 ### 4.1 12-bit 比特流封装（供汉字 / 乱码样式使用）
 1. 将 `nonce`（96 bits）原样放在比特流最前。
@@ -66,22 +66,22 @@ plaintext   = [header (1B)] || rawBody || CSPRNG_random_bytes(padLen)
 1. 计算 `maskedTail = (ciphertext || tag) XOR publicMaskStream(nonce, ctAndTagLen)`。
 2. 得到等长随机化字节序列 `raw = nonce (12B) || maskedTail`，长度恒为 `8 * fullBlocks + 4`（最短 `36 bytes`，即 `4 × 8B + 4B`）。
 
-### 4.3 五种紧凑伪装样式
+### 4.3 五种紧凑编码风格
 
 1. **`hanzi_dot`（纯汉字 · 经典标记，默认）**：
    - `·`（`U+00B7`）+ 12-bit 汉字串（最短 **26 字**）。
-2. **`hanzi_stealth`（纯汉字 · 隐蔽无前缀）**：
-   - 无 `·` 前缀的纯 12-bit 汉字串（最短 **25 字**，规避固定前缀正则特征审查）。
-3. **`mojibake`（仿真乱码 · 真实 `UTF-8 → GBK` 损坏风）**：
+2. **`hanzi_stealth`（纯汉字 · 极简无前缀）**：
+   - 无 `·` 前缀的纯 12-bit 汉字串（最短 **25 字**，排版更简洁统一）。
+3. **`mojibake`（乱码风格 · 真实 `UTF-8 → GBK` 错码）**：
    - 采用独立冻结的 4,096 真实 `UTF-8 → GBK` 错码繁僻字表 [mojibake_4096.txt](./mojibake_4096.txt)（12 bits/字，与 [vocabulary_4096.txt](./vocabulary_4096.txt) 及 `{锘, 锟, 斤, 拷}` 100% 零交集）。
    - 以 `"锘\u{FFFD}"`（`U+9518` + `U+FFFD`）开头，按确定性间隔 `gap = 3 + (nonce[stepIdx % 12] % 3)`（每 `3~5` 字）在内部穿插单/双 `U+FFFD`（`((nonce[stepIdx % 12] >> 3) & 1) == 1` 时为双 `U+FFFD`），并在第 `1 + (nonce[10] % 3)` 个间隔处插入一次经典 `"\u{FFFD}锟斤拷\u{FFFD}\u{FFFD}"`，末尾追加 `1~2` 个 `U+FFFD`（最短约 **38~43 字**）。
    - 解码器剥离全部 `{U+FFFD, 锘, 锟, 斤, 拷}` 后按 [mojibake_4096.txt](./mojibake_4096.txt) 无损还原 12-bit 比特流（即使漏选开头 `锘` 或末尾 `U+FFFD` 仍可正常解密）。
-4. **`tech_token`（技术参数 · `tk_` Token 风）**：
+4. **`tech_token`（技术参数 · `tk_` 字符串）**：
    - 构造 `raw` 字节流后，输出前缀 `"tk_"` + 确定性 Base62（`0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`）：
      - 前 `fullBlocks` 组每组 8 字节按大端 `UInt64` 编码为定长 **11** 位 Base62（$62^{11} > 2^{64}$）。
      - 末尾 4 字节按大端 `UInt32` 编码为定长 **6** 位 Base62（$62^6 > 2^{32}$）。
    - 仅含 `[A-Za-z0-9_]`（无连字符 `-`），微信中**双击即可一次性整段全选**，最短 **53 个半角字符**（视觉宽度相当于约 26 个汉字）。
-5. **`emoji`（日常表情串 · Emoji 256）**：
+5. **`emoji`（趣味表情 · Emoji 256）**：
    - 将 `raw` 的每个字节 `0..255` 一对一映射为 [emoji_256.txt](./emoji_256.txt) 中对应下标的单个标准单码点 Emoji（最短 **36 个 Emoji**，零膨胀）。
 
 ### 4.4 接收端统一自动识别
@@ -90,7 +90,7 @@ plaintext   = [header (1B)] || rawBody || CSPRNG_random_bytes(padLen)
 2. 含 `U+FFFD`、以 `U+9518`（`锘`）开头，或全由 [mojibake_4096.txt](./mojibake_4096.txt) 与 `{锘, 锟, 斤, 拷, U+FFFD}` 组成 → 剥离装饰字符后按 12-bit 乱码表还原。
 3. `tk_` 开头 + 合法 Base62 块长（`>= 50` 且 `(len - 6) % 11 == 0`）→ Base62 还原 `raw`。
 4. 全部非空白码点均属于 `emoji_256.txt`（长度 `>= 36` 且 `(len - 28) % 8 == 0`）→ 256 表情映射还原 `raw`。
-5. 全部非空白码点均属于 `vocabulary_4096.txt`（长度 `>= 25`）→ 隐蔽无前缀汉字候选，依次尝试本地口令组验签；若全部口令不匹配则回落为普通明文（不误报拦截）。
+5. 全部非空白码点均属于 `vocabulary_4096.txt`（长度 `>= 25`）→ 无前缀纯汉字候选，依次尝试本地口令组验签；若全部口令不匹配则回落为普通明文（不误报拦截）。
 
 ---
 

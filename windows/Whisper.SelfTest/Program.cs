@@ -266,13 +266,13 @@ internal static class Program
                 Require(styledAt.StartsWith("@张三\u2005", StringComparison.Ordinal), $"Missing @mention prefix for style {style}");
                 Require(engine.Decrypt(styledAt, secretKey) == "今晚 21:00 老地方见，别迟到！", $"@mention decrypt failed for style {style}");
             }
-            Console.WriteLine($"  ✅ 无 · 隐蔽模式 + @提及加密后：{encStealth}");
+            Console.WriteLine($"  ✅ 极简无前缀模式 + @提及加密后：{encStealth}");
         }
 
         // 7. Tamper, truncation, and wrong-key rejection
         Console.WriteLine("🔎 [7/9] Verifying 128-bit Poly1305 Tamper, Truncation & Wrong-Key Rejection...");
         {
-            string cipher = engine.Encrypt("机密消息测试", "correct-passphrase-123");
+            string cipher = engine.Encrypt("私密备忘测试", "correct-passphrase-123");
             bool wrongKeyFailed = false;
             try { _ = engine.Decrypt(cipher, "wrong-passphrase-456"); }
             catch (WhisperCryptoException) { wrongKeyFailed = true; }

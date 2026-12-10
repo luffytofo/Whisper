@@ -227,7 +227,7 @@ if case .encrypted(let enc1) = engine.smartTransform(atMsg1) {
 if case .encrypted(let enc1Stealth) = engine.smartTransform(atMsg1, hideDotPrefix: true) {
     assertTrue(enc1Stealth.hasPrefix("@张三\(wxSpace)") && !enc1Stealth.contains("·"), "Stealth mode must preserve @张三\\u{2005} without ·, got: \(enc1Stealth)")
     assertTrue(engine.smartTransform(enc1Stealth) == .decrypted("今晚老地方见，别迟到！"), "Decrypt @张三 stealth failed")
-    print("  ✅ 无 · 隐蔽模式 + @提及加密后：\(enc1Stealth)")
+    print("  ✅ 极简无前缀模式 + @提及加密后：\(enc1Stealth)")
 } else {
     assertTrue(false, "Failed stealth @张三 test")
 }
@@ -328,7 +328,7 @@ if case .error = engine.smartTransform(String(cipherWithAt.dropLast(1)), passphr
     assertTrue(false, "Truncated ciphertext must return .error")
 }
 // Tamper middle Hanzi character and confirm authentication fails
-var cipherChars = Array(try engine.encrypt("机密指令：今晚九点出发"))
+var cipherChars = Array(try engine.encrypt("私密备忘：今晚九点出发"))
 let midIdx = cipherChars.count / 2
 cipherChars[midIdx] = (cipherChars[midIdx] == HanziCodec.vocabulary[0]) ? HanziCodec.vocabulary[1] : HanziCodec.vocabulary[0]
 if case .error = engine.smartTransform(String(cipherChars)) {
@@ -348,7 +348,7 @@ for len in 1...150 {
 print("🔎 [8/8] Verifying Multi-Profile Auto-Decryption & Deterministic Cross-Platform Test Vectors...")
 let profileDefault = PassphraseProfile(name: "默认通用", passphrase: SaltedCrypto.defaultPassphrase, encodingStyle: .hanziDot)
 let profileFriends = PassphraseProfile(name: "老友群", passphrase: "wsp-ABCDEFG-HJKLMNP-QRSTUVW-2345678", encodingStyle: .mojibake)
-let profileStealth = PassphraseProfile(name: "隐蔽审查组", passphrase: "stealth-custom-passphrase", encodingStyle: .hanziStealth)
+let profileStealth = PassphraseProfile(name: "极简无前缀组", passphrase: "stealth-custom-passphrase", encodingStyle: .hanziStealth)
 let profileTech = PassphraseProfile(name: "研发联调", passphrase: "tech-token-custom-key-2026", encodingStyle: .techToken)
 let profileEmoji = PassphraseProfile(name: "表情包群", passphrase: "emoji-chat-custom-key-2026", encodingStyle: .emoji)
 let allProfiles = [profileDefault, profileFriends, profileStealth, profileTech, profileEmoji]

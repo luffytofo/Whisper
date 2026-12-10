@@ -48,10 +48,10 @@ public static class EncodingStyleExtensions
     public static string DisplayName(this EncodingStyle style) => style switch
     {
         EncodingStyle.HanziDot => "纯汉字 · 经典标记",
-        EncodingStyle.HanziStealth => "纯汉字 · 隐蔽无前缀",
-        EncodingStyle.Mojibake => "仿真乱码 · U+FFFD",
-        EncodingStyle.TechToken => "技术参数 · tk_ Token",
-        EncodingStyle.Emoji => "日常表情串 · Emoji",
+        EncodingStyle.HanziStealth => "纯汉字 · 极简无前缀",
+        EncodingStyle.Mojibake => "乱码风格 · U+FFFD",
+        EncodingStyle.TechToken => "技术参数 · tk_ 字符串",
+        EncodingStyle.Emoji => "趣味表情 · Emoji",
         _ => "纯汉字 · 经典标记"
     };
 
@@ -67,12 +67,12 @@ public static class EncodingStyleExtensions
 
     public static string Subtitle(this EncodingStyle style) => style switch
     {
-        EncodingStyle.HanziDot => "开头带「·」+ 端正汉字（最短 26 字）· 接收全自动识别",
-        EncodingStyle.HanziStealth => "无「·」纯汉字（最短 25 字，防前缀特征）· 接收全自动识别",
-        EncodingStyle.Mojibake => "真实 GBK 损坏乱码（锘 / 锟斤拷 / \uFFFD）· 接收全自动识别",
-        EncodingStyle.TechToken => "伪装接口参数 tk_…（双击整段全选）· 接收全自动识别",
-        EncodingStyle.Emoji => "纯日常 Emoji 表情串（最短 36 个）· 接收全自动识别",
-        _ => "开头带「·」+ 端正汉字（最短 26 字）· 接收全自动识别"
+        EncodingStyle.HanziDot => "带「·」端正汉字（最短 26 字）· 自动识别",
+        EncodingStyle.HanziStealth => "无「·」极简纯汉字（最短 25 字）· 自动识别",
+        EncodingStyle.Mojibake => "GBK 错码风格（锘 / 锟斤拷 / \uFFFD）· 自动识别",
+        EncodingStyle.TechToken => "类接口参数 tk_…（双击全选）· 自动识别",
+        EncodingStyle.Emoji => "256 日常 Emoji 编码（最短 36 个）· 自动识别",
+        _ => "带「·」端正汉字（最短 26 字）· 自动识别"
     };
 }
 

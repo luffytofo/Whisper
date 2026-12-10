@@ -297,7 +297,7 @@
                                        Foreground="#34D399" />
                         </Border>
                     </StackPanel>
-                    <TextBlock Text="端到端加盐多口令隐匿通信"
+                    <TextBlock Text="本地多口令文本隐私防窥工具"
                                FontSize="11.5"
                                Foreground="#8D98B2"
                                Margin="0,2,0,0" />
@@ -448,7 +448,7 @@
                             <Run Text="拖选或 Ctrl+A 全选后按下快捷键" />
                             <LineBreak />
                             <Run Text="③ " Foreground="#60A5FA" FontWeight="Bold" />
-                            <Run Text="选定分组即原地替换为所选伪装密文" />
+                            <Run Text="选定分组即原地替换为所选风格密文" />
                         </TextBlock>
                     </StackPanel>
 
@@ -464,7 +464,7 @@
                         </DockPanel>
                         <TextBlock FontSize="12" Foreground="#9CA7C0" TextWrapping="Wrap" LineHeight="21">
                             <Run Text="① " Foreground="#34D399" FontWeight="Bold" />
-                            <Run Text="选中对方发来的任意伪装密文" />
+                            <Run Text="选中对方发来的加密文本" />
                             <LineBreak />
                             <Run Text="② " Foreground="#34D399" FontWeight="Bold" />
                             <Run Text="按快捷键自动遍历全部本地口令" />
@@ -580,9 +580,9 @@
 
                         <DockPanel Margin="0,0,0,6" LastChildFill="False">
                             <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
-                                <TextBlock Text="发送伪装样式" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" />
+                                <TextBlock Text="密文编码风格" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" />
                                 <TextBlock x:Name="EncodingStyleHintText"
-                                           Text="开头带「·」+ 端正汉字（最短 26 字）· 接收全自动识别"
+                                           Text="带「·」端正汉字（最短 26 字）· 自动识别"
                                            FontSize="10.5"
                                            Foreground="#7D87A0"
                                            Margin="0,2,0,0" />
@@ -609,7 +609,7 @@
                 </Grid.RowDefinitions>
 
                 <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="False">
-                    <TextBlock DockPanel.Dock="Left" Text="输入文本（原文或任意伪装密文）" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Left" Text="输入文本（原文或加密文本）" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                         <ComboBox x:Name="PlaygroundStyleCombo"
                                   Style="{StaticResource DarkComboBox}"
@@ -684,7 +684,7 @@
         <!-- Footer -->
         <DockPanel Grid.Row="3" Margin="2,10,2,0" LastChildFill="False">
             <TextBlock DockPanel.Dock="Left"
-                       Text="🔒 ChaCha20-Poly1305 · Argon2id (64 MiB) · Windows DPAPI 零弹窗加密落盘"
+                       Text="🔒 纯本地离线运行 · ChaCha20-Poly1305 · DPAPI 加密落盘 · 仅限合法个人隐私防窥"
                        FontSize="10.5"
                        Foreground="#6E7891" />
             <TextBlock x:Name="FooterVersionText"

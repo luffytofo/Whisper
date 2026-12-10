@@ -287,7 +287,7 @@ public struct SettingsView: View {
                         .fixedSize()
                     }
 
-                    Text("端到端加盐多口令隐匿通信")
+                    Text("本地多口令文本隐私防窥工具")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -482,7 +482,7 @@ public struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 7) {
                         GuideStepRow(step: "1", tint: .blue, text: "输入框打好文字，拖选或 ⌘A 全选")
-                        GuideStepRow(step: "2", tint: .blue, text: "按下快捷键，原地替换为所选伪装密文")
+                        GuideStepRow(step: "2", tint: .blue, text: "按下快捷键，原地替换为所选风格密文")
                         GuideStepRow(step: "3", tint: .blue, text: "含 @某人 时自动保留群提醒不丢失")
                     }
                 }
@@ -516,7 +516,7 @@ public struct SettingsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 7) {
-                        GuideStepRow(step: "1", tint: .teal, text: "双击或拖选对方发来的任意伪装密文")
+                        GuideStepRow(step: "1", tint: .teal, text: "双击或拖选对方发来的加密文本")
                         GuideStepRow(step: "2", tint: .teal, text: "按下快捷键，气泡正上方弹出原文")
                         GuideStepRow(step: "3", tint: .teal, text: "自动匹配口令与格式（汉字/乱码/Token/表情）")
                     }
@@ -532,7 +532,7 @@ public struct SettingsView: View {
 
             // Bottom Subtle Security Footer
             HStack {
-                Label("ChaCha20-Poly1305 · Argon2id (64 MiB) · 本机硬件绑定加密存储", systemImage: "lock.shield.fill")
+                Label("纯本地离线运行 · ChaCha20-Poly1305 · 仅限合法个人隐私防窥", systemImage: "lock.shield.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -732,7 +732,7 @@ public struct SettingsView: View {
         let displayTitle = profile.name.isEmpty ? "未命名分组" : profile.name
         let securityBadge: (text: String, color: Color) = {
             if profile.isPublicDefault {
-                return ("公开默认 · 仅防窥", .orange)
+                return ("公开默认 · 仅防肩窥", .orange)
             } else if profile.hasHighEntropyKeyFormat {
                 return ("140-bit 高强密钥", .green)
             } else {
@@ -883,7 +883,7 @@ public struct SettingsView: View {
             SettingsCard(horizontalPadding: 12, verticalPadding: 9) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("发送伪装样式")
+                        Text("密文编码风格")
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                         Text(profile.encodingStyle.subtitle)
@@ -951,7 +951,7 @@ public struct SettingsView: View {
                     Text("输入文本")
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
-                    Text("原文或任意伪装密文")
+                    Text("原文或加密文本")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)

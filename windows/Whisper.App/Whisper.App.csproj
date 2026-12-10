@@ -12,7 +12,7 @@
     <Version>1.4.0</Version>
     <AssemblyTitle>Whisper</AssemblyTitle>
     <Product>Whisper</Product>
-    <Description>原生桌面级「纯汉字混淆」端到端加密聊天助手</Description>
+    <Description>原生跨平台本地多口令文本隐私防窥工具</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Whisper.Core\Whisper.Core.csproj" />
