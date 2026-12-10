@@ -297,7 +297,7 @@
                                        Foreground="#34D399" />
                         </Border>
                     </StackPanel>
-                    <TextBlock Text="本地多口令文本隐私防窥工具"
+                    <TextBlock Text="本地多口令文本加解密工具"
                                FontSize="11.5"
                                Foreground="#8D98B2"
                                Margin="0,2,0,0" />
@@ -684,7 +684,7 @@
         <!-- Footer -->
         <DockPanel Grid.Row="3" Margin="2,10,2,0" LastChildFill="False">
             <TextBlock DockPanel.Dock="Left"
-                       Text="🔒 纯本地离线运行 · ChaCha20-Poly1305 · DPAPI 加密落盘 · 仅限合法个人隐私防窥"
+                       Text="🔒 ChaCha20-Poly1305 · Argon2id (64 MiB) · 纯本地离线 DPAPI 加密"
                        FontSize="10.5"
                        Foreground="#6E7891" />
             <TextBlock x:Name="FooterVersionText"

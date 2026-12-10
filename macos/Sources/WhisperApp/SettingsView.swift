@@ -287,7 +287,7 @@ public struct SettingsView: View {
                         .fixedSize()
                     }
 
-                    Text("本地多口令文本隐私防窥工具")
+                    Text("本地多口令文本加解密工具")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -532,7 +532,7 @@ public struct SettingsView: View {
 
             // Bottom Subtle Security Footer
             HStack {
-                Label("纯本地离线运行 · ChaCha20-Poly1305 · 仅限合法个人隐私防窥", systemImage: "lock.shield.fill")
+                Label("ChaCha20-Poly1305 · Argon2id (64 MiB) · 纯本地离线硬件加密", systemImage: "lock.shield.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
