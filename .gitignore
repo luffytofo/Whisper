@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Swift Package Manager & Xcode (macos/)
+macos/.build/
+macos/.swiftpm/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+
+# Windows build artifacts (reserved for upcoming client)
+windows/target/
+windows/bin/
+windows/obj/
+
+# Packaged app bundles & DMG artifacts
+dist/

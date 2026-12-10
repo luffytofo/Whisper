@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: macOS Test & Universal DMG Build
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check macOS & Swift toolchain
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Run WhisperSelfTest (RFC 9106 Argon2id & Protocol v1)
+        run: swift run --package-path macos --disable-sandbox WhisperSelfTest
+
+      - name: Build Universal App & DMG (arm64 + x86_64)
+        run: |
+          chmod +x macos/scripts/*.sh
+          UNIVERSAL=1 SKIP_TESTS=1 REBUILD=1 ./macos/scripts/build_dmg.sh
+
+      - name: Verify Universal binary & Ad-hoc signature
+        run: |
+          lipo -info dist/Whisper.app/Contents/MacOS/Whisper
+          codesign --verify --deep --strict dist/Whisper.app
+
+      - name: Generate SHA-256 checksum
+        run: |
+          cd dist
+          shasum -a 256 Whisper.dmg > Whisper.dmg.sha256
+          cat Whisper.dmg.sha256
+
+      - name: Upload Universal DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Whisper-macOS-Universal-DMG
+          path: |
+            dist/Whisper.dmg
+            dist/Whisper.dmg.sha256
+          retention-days: 14
