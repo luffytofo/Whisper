@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="#-一图看懂交互流程">交互演示</a> ·
+  <a href="#-交互演示">交互演示</a> ·
   <a href="#-核心特性">核心特性</a> ·
   <a href="#-界面预览">界面预览</a> ·
   <a href="#-下载与安装">下载安装</a> ·
@@ -31,11 +31,20 @@
 
 **Whisper** 是一款轻量、纯本地离线运行、驻留菜单栏 / 系统托盘的桌面文本加解密工具（支持 **macOS Universal** 与 **Windows x64** 跨端互通），适合在日常桌面沟通场景中保护个人聊天隐私、防止公共场合旁人肩窥，也可作为现代密码学算法的跨平台工程参考：全部运算均在本地设备完成，不发起任何网络请求，支持基于共享口令的强加盐认证加密与 **5 种紧凑文本编码风格**（端正汉字、极简无前缀汉字、GBK 错码风格、接口 `tk_` 字符串、日常 Emoji 串）。
 
-## 📸 一图看懂交互流程
+## 🎬 交互演示
 
 <p align="center">
-  <img src="docs/assets/wechat-workflow.png" width="780" alt="Whisper 发送加密与接收还原流程" />
+  <img src="docs/assets/whisper-wechat-demo.gif" width="820" alt="Whisper 微信内接收解密与发送加密实操演示" /><br />
+  <sub>接收方选中密文按 <code>⌃⇧E</code> 气泡上方悬浮还原 · 发送方选中正文按 <code>⌃⇧E</code> 选分组原地替换（<a href="./docs/assets/whisper-wechat-demo.mp4">下载 1440×900 原画 MP4</a>）</sub>
 </p>
+
+<details>
+  <summary>📸 查看静态双栏交互流程示意图</summary>
+  <p align="center">
+    <br />
+    <img src="docs/assets/wechat-workflow.png" width="780" alt="Whisper 发送加密与接收还原流程" />
+  </p>
+</details>
 
 | 使用角色 | 操作步骤 | Whisper 自动行为 |
 | --- | --- | --- |
@@ -176,7 +185,7 @@ flowchart LR
 ├── .github/workflows/
 │   ├── ci.yml                # 每次 Push/PR 并行验证 macOS + Windows 自测与全量打包
 │   └── release.yml           # 推送 v* Tag 自动双端构建并发布 DMG + EXE + Portable
-├── docs/assets/              # README 图标、流程图与深色界面预览截图
+├── docs/assets/              # README 图标、演示动图/视频、流程图与深色界面预览截图
 ├── macos/                    # macOS 客户端（SwiftUI + AppKit + Carbon + C99 Argon2id）
 │   ├── Package.swift
 │   ├── Sources/
