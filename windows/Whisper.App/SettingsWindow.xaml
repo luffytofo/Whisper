@@ -297,7 +297,7 @@
                                        Foreground="#34D399" />
                         </Border>
                     </StackPanel>
-                    <TextBlock Text="端到端加盐多口令汉字加密"
+                    <TextBlock Text="端到端加盐多口令隐匿通信"
                                FontSize="11.5"
                                Foreground="#8D98B2"
                                Margin="0,2,0,0" />
@@ -448,7 +448,7 @@
                             <Run Text="拖选或 Ctrl+A 全选后按下快捷键" />
                             <LineBreak />
                             <Run Text="③ " Foreground="#60A5FA" FontWeight="Bold" />
-                            <Run Text="选定分组即原地替换为端正汉字密文" />
+                            <Run Text="选定分组即原地替换为所选伪装密文" />
                         </TextBlock>
                     </StackPanel>
 
@@ -464,7 +464,7 @@
                         </DockPanel>
                         <TextBlock FontSize="12" Foreground="#9CA7C0" TextWrapping="Wrap" LineHeight="21">
                             <Run Text="① " Foreground="#34D399" FontWeight="Bold" />
-                            <Run Text="选中对方消息（含无「·」隐蔽密文）" />
+                            <Run Text="选中对方发来的任意伪装密文" />
                             <LineBreak />
                             <Run Text="② " Foreground="#34D399" FontWeight="Bold" />
                             <Run Text="按快捷键自动遍历全部本地口令" />
@@ -578,16 +578,22 @@
 
                         <Border Height="1" Background="#252C3F" Margin="0,0,0,10" />
 
-                        <CheckBox x:Name="HideDotPrefixCheckBox"
-                                  Style="{StaticResource DarkCheckBox}"
-                                  Content="纯汉字无特征模式（发送时隐藏开头「·」）"
-                                  Checked="OnHideDotChanged"
-                                  Unchecked="OnHideDotChanged" />
-                        <TextBlock Text="开启后不带「·」发送，消除正则关键词扫描特征；接收端对两种密文均全自动兼容解密。"
-                                   FontSize="11"
-                                   Foreground="#7D87A0"
-                                   TextWrapping="Wrap"
-                                   Margin="24,4,0,0" />
+                        <DockPanel Margin="0,0,0,6" LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                                <TextBlock Text="发送伪装样式" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" />
+                                <TextBlock x:Name="EncodingStyleHintText"
+                                           Text="开头带「·」+ 端正汉字（最短 26 字）· 接收全自动识别"
+                                           FontSize="10.5"
+                                           Foreground="#7D87A0"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ComboBox x:Name="EncodingStyleCombo"
+                                      DockPanel.Dock="Right"
+                                      Style="{StaticResource DarkComboBox}"
+                                      MinWidth="172"
+                                      VerticalAlignment="Center"
+                                      SelectionChanged="OnEncodingStyleChanged" />
+                        </DockPanel>
                     </StackPanel>
                 </Border>
             </Grid>
@@ -603,11 +609,16 @@
                 </Grid.RowDefinitions>
 
                 <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="False">
-                    <TextBlock DockPanel.Dock="Left" Text="输入文本（原文或汉字密文）" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Left" Text="输入文本（原文或任意伪装密文）" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" VerticalAlignment="Center" />
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <ComboBox x:Name="PlaygroundProfileCombo"
+                        <ComboBox x:Name="PlaygroundStyleCombo"
                                   Style="{StaticResource DarkComboBox}"
                                   MinWidth="128"
+                                  Margin="0,0,8,0"
+                                  SelectionChanged="OnPlaygroundStyleChanged" />
+                        <ComboBox x:Name="PlaygroundProfileCombo"
+                                  Style="{StaticResource DarkComboBox}"
+                                  MinWidth="124"
                                   SelectionChanged="OnPlaygroundProfileChanged" />
                         <Button Style="{StaticResource DarkButton}"
                                 Content="清空"
@@ -678,7 +689,7 @@
                        Foreground="#6E7891" />
             <TextBlock x:Name="FooterVersionText"
                        DockPanel.Dock="Right"
-                       Text="v1.3.0"
+                       Text="v1.4.0"
                        FontSize="10.5"
                        Foreground="#6E7891" />
         </DockPanel>

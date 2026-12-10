@@ -159,6 +159,12 @@ public static class MentionSegmenter
                 break;
             if (DotPrefixes.Contains(ch.Value) && HasMinimumCipherHanzi(runes, j))
                 break;
+            if (ch.Value == DisguiseCodec.MojibakeLeadCodePoint
+                && j + 1 < runes.Count
+                && runes[j + 1].Value == DisguiseCodec.ReplacementCodePoint)
+                break;
+            if (DisguiseCodec.IsEmojiTableCodePoint(ch.Value) && HasMinimumCipherEmojis(runes, j))
+                break;
             j += 1;
         }
 
@@ -191,6 +197,18 @@ public static class MentionSegmenter
         {
             int v = runes[dotIdx + k].Value;
             if (v < 0x4E00 || v > 0x9FA5)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool HasMinimumCipherEmojis(List<Rune> runes, int startIdx)
+    {
+        const int needed = 36;
+        if (startIdx + needed > runes.Count) return false;
+        for (int k = 0; k < needed; k++)
+        {
+            if (!DisguiseCodec.IsEmojiTableCodePoint(runes[startIdx + k].Value))
                 return false;
         }
         return true;

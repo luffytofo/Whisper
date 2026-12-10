@@ -194,6 +194,8 @@ public struct SettingsView: View {
     @State private var playgroundOutput: String
     @State private var playgroundStatus: String
     @State private var showPlaygroundProfilePopover = false
+    @State private var showPlaygroundStylePopover = false
+    @State private var playgroundStyleOverride: EncodingStyle? = nil
     @State private var playgroundCopied = false
 
     public init(
@@ -285,7 +287,7 @@ public struct SettingsView: View {
                         .fixedSize()
                     }
 
-                    Text("端到端加盐多口令汉字加密")
+                    Text("端到端加盐多口令隐匿通信")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -480,7 +482,7 @@ public struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 7) {
                         GuideStepRow(step: "1", tint: .blue, text: "输入框打好文字，拖选或 ⌘A 全选")
-                        GuideStepRow(step: "2", tint: .blue, text: "按下快捷键，原地替换为汉字密文")
+                        GuideStepRow(step: "2", tint: .blue, text: "按下快捷键，原地替换为所选伪装密文")
                         GuideStepRow(step: "3", tint: .blue, text: "含 @某人 时自动保留群提醒不丢失")
                     }
                 }
@@ -514,9 +516,9 @@ public struct SettingsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 7) {
-                        GuideStepRow(step: "1", tint: .teal, text: "双击或拖选对方发来的汉字密文")
+                        GuideStepRow(step: "1", tint: .teal, text: "双击或拖选对方发来的任意伪装密文")
                         GuideStepRow(step: "2", tint: .teal, text: "按下快捷键，气泡正上方弹出原文")
-                        GuideStepRow(step: "3", tint: .teal, text: "自动匹配分组，有无「·」均可识别")
+                        GuideStepRow(step: "3", tint: .teal, text: "自动匹配口令与格式（汉字/乱码/Token/表情）")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -535,7 +537,7 @@ public struct SettingsView: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 Spacer()
-                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0")")
+                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0")")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -877,27 +879,32 @@ public struct SettingsView: View {
                     .lineLimit(1)
             }
 
-            // Anti-Censorship Stealth Prefix Toggle (Unified SettingsCard)
+            // Outer Disguise Style Picker (Unified SettingsCard)
             SettingsCard(horizontalPadding: 12, verticalPadding: 9) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("纯汉字无特征模式（隐藏开头「·」）")
+                        Text("发送伪装样式")
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
-                        Text("发送时不带「·」前缀防正则特征审查；接收端始终自动识别。")
+                        Text(profile.encodingStyle.subtitle)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     .layoutPriority(1)
 
                     Spacer(minLength: 6)
 
-                    Toggle("", isOn: $settings.profiles[inspectedIndex].hideDotPrefix)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .fixedSize()
+                    Picker("", selection: $settings.profiles[inspectedIndex].encodingStyle) {
+                        ForEach(EncodingStyle.allCases, id: \.self) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 170)
+                    .fixedSize()
                 }
             }
 
@@ -944,7 +951,7 @@ public struct SettingsView: View {
                     Text("输入文本")
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
-                    Text("原文或汉字密文")
+                    Text("原文或任意伪装密文")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
@@ -962,6 +969,96 @@ public struct SettingsView: View {
                     }
 
                     Button {
+                        showPlaygroundStylePopover.toggle()
+                    } label: {
+                        let activeBadge = playgroundStyleOverride?.shortBadge ?? "跟随·\(settings.selectedProfile.encodingStyle.shortBadge)"
+                        HStack(spacing: 4) {
+                            Image(systemName: "theatermasks.fill")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.teal)
+                            Text(activeBadge)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color.primary.opacity(0.08))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .popover(isPresented: $showPlaygroundStylePopover, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Button {
+                                playgroundStyleOverride = nil
+                                showPlaygroundStylePopover = false
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: playgroundStyleOverride == nil ? "checkmark" : "arrow.triangle.branch")
+                                        .font(.system(size: 10.5, weight: playgroundStyleOverride == nil ? .bold : .regular))
+                                        .foregroundStyle(playgroundStyleOverride == nil ? Color.accentColor : Color.secondary)
+                                        .frame(width: 14)
+                                    Text("跟随当前分组（\(settings.selectedProfile.encodingStyle.shortBadge)）")
+                                        .font(.system(size: 12, weight: playgroundStyleOverride == nil ? .semibold : .regular))
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(playgroundStyleOverride == nil ? Color.accentColor.opacity(0.14) : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider()
+                                .opacity(0.3)
+                                .padding(.vertical, 2)
+
+                            ForEach(EncodingStyle.allCases, id: \.self) { style in
+                                let isCurrent = (playgroundStyleOverride == style)
+                                Button {
+                                    playgroundStyleOverride = style
+                                    showPlaygroundStylePopover = false
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: isCurrent ? "checkmark" : "sparkles")
+                                            .font(.system(size: 10.5, weight: isCurrent ? .bold : .regular))
+                                            .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                                            .frame(width: 14)
+                                        Text(style.displayName)
+                                            .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(isCurrent ? Color.accentColor.opacity(0.14) : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(6)
+                        .frame(width: 214)
+                    }
+
+                    Button {
                         showPlaygroundProfilePopover.toggle()
                     } label: {
                         HStack(spacing: 5) {
@@ -973,8 +1070,8 @@ public struct SettingsView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            if settings.selectedProfile.hideDotPrefix {
-                                Text("无·")
+                            if settings.selectedProfile.encodingStyle != .hanziDot {
+                                Text(settings.selectedProfile.encodingStyle.shortBadge)
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(.orange)
                             }
@@ -1011,8 +1108,8 @@ public struct SettingsView: View {
                                             .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
                                             .lineLimit(1)
                                         Spacer()
-                                        if p.hideDotPrefix {
-                                            Text("无·")
+                                        if p.encodingStyle != .hanziDot {
+                                            Text(p.encodingStyle.shortBadge)
                                                 .font(.system(size: 9.5, weight: .medium))
                                                 .foregroundStyle(.orange)
                                         }
@@ -1062,11 +1159,14 @@ public struct SettingsView: View {
             // Center Action Bar
             HStack(spacing: 8) {
                 Button {
-                    let chosen = settings.selectedProfile
+                    var chosen = settings.selectedProfile
+                    if let overrideStyle = playgroundStyleOverride {
+                        chosen.encodingStyle = overrideStyle
+                    }
                     do {
                         let res = try engine.encrypt(playgroundInput, using: chosen)
                         playgroundOutput = res
-                        playgroundStatus = "已用「\(chosen.name)」加密 · \(res.count) 字"
+                        playgroundStatus = "已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密 · \(res.count) 字符"
                     } catch {
                         playgroundStatus = "转换失败：\(error.localizedDescription)"
                     }
@@ -1087,11 +1187,14 @@ public struct SettingsView: View {
                         playgroundOutput = match.plaintext
                         playgroundStatus = "已匹配「\(match.profile.name)」还原成功"
                     case .needsEncryption(let text):
-                        let chosen = settings.selectedProfile
+                        var chosen = settings.selectedProfile
+                        if let overrideStyle = playgroundStyleOverride {
+                            chosen.encodingStyle = overrideStyle
+                        }
                         do {
                             let c = try engine.encrypt(text, using: chosen)
                             playgroundOutput = c
-                            playgroundStatus = "识别为原文 · 已用「\(chosen.name)」加密（\(c.count) 字）"
+                            playgroundStatus = "识别为原文 · 已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密（\(c.count) 字符）"
                         } catch {
                             playgroundStatus = "转换失败：\(error.localizedDescription)"
                         }

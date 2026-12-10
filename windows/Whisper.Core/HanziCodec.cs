@@ -59,6 +59,9 @@ public static class HanziCodec
     public static readonly Rune[] Vocabulary = BuildVocabulary();
     private static readonly Dictionary<int, ulong> RuneToIndex = BuildLookup();
 
+    public static bool TryGetSymbol(Rune rune, out ulong symbol) =>
+        RuneToIndex.TryGetValue(rune.Value, out symbol);
+
     private static HashSet<int> CreateRuneSet(string s)
     {
         var set = new HashSet<int>();

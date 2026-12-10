@@ -35,7 +35,7 @@ public final class WhisperEngine: @unchecked Sendable {
     }
 
     public func encrypt(_ plaintext: String, using profile: PassphraseProfile) throws -> String {
-        try encrypt(plaintext, passphrase: profile.passphrase, hideDotPrefix: profile.hideDotPrefix)
+        try encrypt(plaintext, passphrase: profile.passphrase, style: profile.encodingStyle)
     }
 
     /// Encrypts `plaintext` while keeping any WeChat `@Nickname` mentions untouched in place.
@@ -43,6 +43,18 @@ public final class WhisperEngine: @unchecked Sendable {
         _ plaintext: String,
         passphrase: String = SaltedCrypto.defaultPassphrase,
         hideDotPrefix: Bool = false
+    ) throws -> String {
+        try encrypt(
+            plaintext,
+            passphrase: passphrase,
+            style: hideDotPrefix ? .hanziStealth : .hanziDot
+        )
+    }
+
+    public func encrypt(
+        _ plaintext: String,
+        passphrase: String = SaltedCrypto.defaultPassphrase,
+        style: EncodingStyle
     ) throws -> String {
         let trimmed = plaintext.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -65,7 +77,7 @@ public final class WhisperEngine: @unchecked Sendable {
                     out += raw
                 } else {
                     let stream = try crypto.encryptToBitStream(plaintext: core, passphrase: passphrase)
-                    out += leadWS + HanziCodec.encode(stream: stream, includePrefix: !hideDotPrefix) + trailWS
+                    out += leadWS + DisguiseCodec.encode(stream: stream, style: style) + trailWS
                     encryptedChunkCount += 1
                 }
             }
@@ -77,7 +89,7 @@ public final class WhisperEngine: @unchecked Sendable {
         return out
     }
 
-    /// Decrypts a disguised message (accepting both `·` prefixed and stealth no-`·` Hanzi blocks).
+    /// Decrypts a disguised message (accepting all 5 `EncodingStyle` formats seamlessly).
     public func decrypt(
         _ disguisedText: String,
         passphrase: String = SaltedCrypto.defaultPassphrase
@@ -85,7 +97,7 @@ public final class WhisperEngine: @unchecked Sendable {
         switch smartAnalyzeAndTransform(
             disguisedText,
             passphrase: passphrase,
-            hideDotPrefix: false,
+            style: .hanziDot,
             allowEncryptPlaintext: false
         ) {
         case .decrypted(let plaintext):
@@ -96,11 +108,10 @@ public final class WhisperEngine: @unchecked Sendable {
                 if case .text(let raw) = seg {
                     let (_, core, _) = Self.splitOuterWhitespace(raw)
                     guard !core.isEmpty else { continue }
-                    switch HanziCodec.analyze(core) {
-                    case .explicitDotComplete(let symbols), .implicitNoDotCandidate(let symbols):
-                        let stream = try SaltedCrypto.unpackFromSymbols(symbols, bitsPerSymbol: HanziCodec.bitsPerHanzi)
+                    switch DisguiseCodec.analyze(core) {
+                    case .explicitCiphertext(let stream), .implicitCandidate(let stream):
                         _ = try crypto.decryptFromBitStream(stream, passphrase: passphrase)
-                    case .explicitDotInvalid:
+                    case .explicitInvalid:
                         throw WhisperCryptoError.truncatedData
                     case .notCiphertext:
                         break
@@ -121,7 +132,20 @@ public final class WhisperEngine: @unchecked Sendable {
         smartAnalyzeAndTransform(
             selectedText,
             passphrase: passphrase,
-            hideDotPrefix: hideDotPrefix,
+            style: hideDotPrefix ? .hanziStealth : .hanziDot,
+            allowEncryptPlaintext: true
+        )
+    }
+
+    public func smartTransform(
+        _ selectedText: String,
+        passphrase: String = SaltedCrypto.defaultPassphrase,
+        style: EncodingStyle
+    ) -> SmartTransformResult {
+        smartAnalyzeAndTransform(
+            selectedText,
+            passphrase: passphrase,
+            style: style,
             allowEncryptPlaintext: true
         )
     }
@@ -177,17 +201,8 @@ public final class WhisperEngine: @unchecked Sendable {
                     continue
                 }
 
-                switch HanziCodec.analyze(core) {
-                case .explicitDotComplete(let symbols):
-                    let stream: SaltedBitStream
-                    do {
-                        stream = try SaltedCrypto.unpackFromSymbols(symbols, bitsPerSymbol: HanziCodec.bitsPerHanzi)
-                    } catch let err as WhisperCryptoError {
-                        return .error(err.localizedDescription)
-                    } catch {
-                        return .error("解密失败：\(error.localizedDescription)")
-                    }
-
+                switch DisguiseCodec.analyze(core) {
+                case .explicitCiphertext(let stream):
                     var matchedPlain: String?
                     var matchedProfile: PassphraseProfile?
                     for profile in orderedProfiles {
@@ -206,19 +221,17 @@ public final class WhisperEngine: @unchecked Sendable {
                         return .error("所有已保存的口令均不匹配，或末尾有漏选字")
                     }
 
-                case .explicitDotInvalid(let reason):
+                case .explicitInvalid(let reason):
                     return .error(reason)
 
-                case .implicitNoDotCandidate(let symbols):
+                case .implicitCandidate(let stream):
                     var matchedPlain: String?
                     var matchedProfile: PassphraseProfile?
-                    if let stream = try? SaltedCrypto.unpackFromSymbols(symbols, bitsPerSymbol: HanziCodec.bitsPerHanzi) {
-                        for profile in orderedProfiles {
-                            if let plain = try? crypto.decryptFromBitStream(stream, passphrase: profile.passphrase) {
-                                matchedPlain = plain
-                                matchedProfile = profile
-                                break
-                            }
+                    for profile in orderedProfiles {
+                        if let plain = try? crypto.decryptFromBitStream(stream, passphrase: profile.passphrase) {
+                            matchedPlain = plain
+                            matchedProfile = profile
+                            break
                         }
                     }
                     if let plain = matchedPlain, let profile = matchedProfile {
@@ -268,7 +281,7 @@ public final class WhisperEngine: @unchecked Sendable {
     private func smartAnalyzeAndTransform(
         _ selectedText: String,
         passphrase: String,
-        hideDotPrefix: Bool,
+        style: EncodingStyle,
         allowEncryptPlaintext: Bool
     ) -> SmartTransformResult {
         let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -298,10 +311,9 @@ public final class WhisperEngine: @unchecked Sendable {
                     continue
                 }
 
-                switch HanziCodec.analyze(core) {
-                case .explicitDotComplete(let symbols):
+                switch DisguiseCodec.analyze(core) {
+                case .explicitCiphertext(let stream):
                     do {
-                        let stream = try SaltedCrypto.unpackFromSymbols(symbols, bitsPerSymbol: HanziCodec.bitsPerHanzi)
                         let plain = try crypto.decryptFromBitStream(stream, passphrase: passphrase)
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
@@ -311,12 +323,11 @@ public final class WhisperEngine: @unchecked Sendable {
                         return .error("解密失败：\(error.localizedDescription)")
                     }
 
-                case .explicitDotInvalid(let reason):
+                case .explicitInvalid(let reason):
                     return .error(reason)
 
-                case .implicitNoDotCandidate(let symbols):
-                    if let stream = try? SaltedCrypto.unpackFromSymbols(symbols, bitsPerSymbol: HanziCodec.bitsPerHanzi),
-                       let plain = try? crypto.decryptFromBitStream(stream, passphrase: passphrase) {
+                case .implicitCandidate(let stream):
+                    if let plain = try? crypto.decryptFromBitStream(stream, passphrase: passphrase) {
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
                     } else {
@@ -359,7 +370,7 @@ public final class WhisperEngine: @unchecked Sendable {
                     out += ws
                 case .plaintext(let leadWS, let core, let trailWS):
                     let stream = try crypto.encryptToBitStream(plaintext: core, passphrase: passphrase)
-                    out += leadWS + HanziCodec.encode(stream: stream, includePrefix: !hideDotPrefix) + trailWS
+                    out += leadWS + DisguiseCodec.encode(stream: stream, style: style) + trailWS
                 case .decrypted:
                     break
                 }

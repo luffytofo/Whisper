@@ -194,6 +194,17 @@ private struct ProfilePickerView: View {
 
                         Spacer(minLength: 8)
 
+                        if profile.encodingStyle != .hanziDot {
+                            Text(profile.encodingStyle.shortBadge)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(isHighlighted ? Color.white.opacity(0.92) : Color.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(isHighlighted ? Color.white.opacity(0.2) : Color.primary.opacity(0.07))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .fixedSize()
+                        }
+
                         if isHighlighted {
                             Image(systemName: "return")
                                 .font(.system(size: 10, weight: .semibold))

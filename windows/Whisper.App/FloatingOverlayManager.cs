@@ -328,6 +328,25 @@ public sealed class FloatingOverlayManager : IDisposable
 
             rowGrid.Children.Add(badgeBox);
             rowGrid.Children.Add(arrowText);
+            if (profile.EncodingStyle != EncodingStyle.HanziDot)
+            {
+                var styleTag = new Border
+                {
+                    Background = MakeBrush("#2B334B"),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = profile.EncodingStyle.ShortBadge(),
+                        FontSize = 9.5,
+                        Foreground = MakeBrush("#CBD5E1")
+                    }
+                };
+                DockPanel.SetDock(styleTag, Dock.Right);
+                rowGrid.Children.Add(styleTag);
+            }
             rowGrid.Children.Add(nameText);
 
             var rowBorder = new Border

@@ -12,27 +12,33 @@
   "vectors" : [
     {
       "ciphertextAndTagHex" : "b45837c95833d1a71f100cef80054ac0a537814d28516eac6991f61d91069ca400efd0c718af037d",
+      "emoji" : "🌀🌻🍌🍝🍮🎃🎣🎶🏒🐝🐮👑🎋🍜😉👖🍃🐦🐭🔭📙🐶🍒🐶😂📅🎒💕🌹🍹😀🎆💙🐵📎🍷🌟🌙🍆🎷🐙📚🍑🍷🍺🏑🐉🐪🍌😜😸📅",
       "hanziNoDot" : "阿彻拱际旅跑怂无烙杆舀擞慰扇翔撒薇龋虞咦葭颇香蜕磅个泡瀑筏荧然鸳斗掖终",
       "hanziWithDot" : "·阿彻拱际旅跑怂无烙杆舀擞慰扇翔撒薇龋虞咦葭颇香蜕磅个泡瀑筏荧然鸳斗掖终",
       "masterKeyHex" : "8d317165828f88c4a7a07d4477759ac72e477640c97c9ef4bf57981c09c66e9e",
       "messageKeyHex" : "e125f876128565e6630f0f9f5af7f5e3d2bf72ed69d2cfd8eedb7cfe440c620e",
+      "mojibake" : "锘�鋪琚聿�儠嫥悎槡溁�墐彀珢槩�湠暉灑�锟斤拷��敳嗙摗瘺滀�繘憢灊泴�鍚須悏�憼瓴畫摳盃�悱珳穼��",
       "name" : "short_cjk_high_entropy_key",
       "nonceHex" : "00112233445566778899aabb",
       "paddingHex" : "deadbeefcafebabe",
       "passphrase" : "wsp-TESTKEY-2345678-ABCDEFG-HJKLMNP",
-      "plaintext" : "今晚老地方见，别迟到！"
+      "plaintext" : "今晚老地方见，别迟到！",
+      "techToken" : "tk_00M5Rx98ttPBj7RE3w6fjb2CSJOq3kz8EKKik59NBY2RHUGGIxWo8JkD2QftMmuM2I0dijs0"
     },
     {
       "ciphertextAndTagHex" : "fac7706534fcb01d9874ea871e1f13c5b7b55e60e66208d2c6e101bebc0f57b08d5621e594cf3b0a8db1749ff3f63f212224418ead75607e24958bf13de9136eb4702b0e7f430752120622d2ebd15068",
+      "emoji" : "😺😄📗💚👑🐮🐝🏒🎶🎣🎃🍮🐙🌊🎭🎤🐟🔥😀👒🐥💡🍬🔭🍐🍲🎨🍪🐕🎎😚👑🐋🌻🎳📚🍙🐥🍨🎮👒💡🐈🎊🐝😆🎼🎹🐣🍟🐲😹🍪🎠🎣🍑🍸🌵🎯🐫😆🍫💡🍎🐲🔮💬🌈🐘🎨🍬🐟🎉📦🐱🍃🐮😆🍟👗🎹🍫🎇🍌🔮😸😅🍈👗🐻🎲📗",
       "hanziNoDot" : "崽蘖酝呀松群铝卡数饵轮邀蓓寓寨噶娥痊徽加嘀悬钞礼赣痴牟砸腮熏揄稚淌兰岵鲍陆镊卜撮揸荡对尬正粗氓诽兰封蹿系冠迸讳强葆族笛钵镊兆",
       "hanziWithDot" : "·崽蘖酝呀松群铝卡数饵轮邀蓓寓寨噶娥痊徽加嘀悬钞礼赣痴牟砸腮熏揄稚淌兰岵鲍陆镊卜撮揸荡对尬正粗氓诽兰封蹿系冠迸讳强葆族笛钵镊兆",
       "masterKeyHex" : "22b406dfcd28c37aa087ff881382fb19207c750fef773cf7e2fc7369e9f2367c",
       "messageKeyHex" : "bc940a259806953360712950f7397eeabfa3df09acd4565134d1d9e361996e8b",
+      "mojibake" : "锘�膴夊暴��牚槝摲嫢��噭棸戥嫻珕�锟斤拷��砍皼硴��歃辎摢倝��儩翚爫钘墵��旄杈帇��瞾數牂愬��穪櫝埉脩澹�嫝弽鐕�釂忚鈳陥�嬪禋鄸尋霗�埉氆鄽��澃顨搴倳��挗繒簯猹娣��弽礃�",
       "name" : "long_deflated_default_passphrase",
       "nonceHex" : "ffeeddccbbaa998877665544",
       "paddingHex" : "0102030405060708",
       "passphrase" : "whisper-public-default-v1",
-      "plaintext" : "Whisper跨平台协议测试，支持中英文、标点与长文本压缩！Whisper跨平台协议测试，支持中英文、标点与长文本压缩！Whisper跨平台协议测试，支持中英文、标点与长文本压缩！"
+      "plaintext" : "Whisper跨平台协议测试，支持中英文、标点与长文本压缩！Whisper跨平台协议测试，支持中英文、标点与长文本压缩！Whisper跨平台协议测试，支持中英文、标点与长文本压缩！",
+      "techToken" : "tk_LyKC83x1NeqAFYqLwvX9BHDNsmUek5IpE3HmHnvZX8mpC6ty9HZdNOiGD3Sat7V5JqDfT6m9nPFJf6c7vnTFJ7AaF13iTjev88p7nmQh2pzVIWAUlEU72EOQY3WoNcz"
     }
   ]
 }

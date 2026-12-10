@@ -282,7 +282,7 @@ private func renderBackgroundImage(scale: CGFloat) throws -> CGImage {
     let footerMain = makeLine("将 Whisper 拖入 Applications 文件夹即可完成安装", size: 12, weight: .semibold, color: srgb(0.200, 0.255, 0.333))
     drawCenteredLine(footerMain, centerX: canvasWidth / 2.0, topCenterY: 332.0, in: ctx)
 
-    let footerSub = makeLine("首次打开若遇系统安全提示，请在访达中右键点击图标并选择「打开」", size: 10.5, weight: .regular, color: srgb(0.392, 0.455, 0.545))
+    let footerSub = makeLine("首次打开若遇拦截：点「完成」→ 系统设置 → 隐私与安全性 → 点「仍要打开」", size: 10.5, weight: .regular, color: srgb(0.392, 0.455, 0.545))
     drawCenteredLine(footerSub, centerX: canvasWidth / 2.0, topCenterY: 350.0, in: ctx)
 
     guard let cgImage = ctx.makeImage() else {

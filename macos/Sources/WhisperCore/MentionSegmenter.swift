@@ -123,6 +123,12 @@ public enum MentionSegmenter {
             if dotPrefixes.contains(ch) && hasAtLeastFiveCipherHanzi(chars: chars, afterDotAt: j) {
                 break
             }
+            if ch == "锘" && j + 1 < chars.count && chars[j + 1] == "\u{FFFD}" {
+                break
+            }
+            if DisguiseCodec.isEmojiTableCharacter(ch) && hasAtLeastThirtySixCipherEmojis(chars: chars, startingAt: j) {
+                break
+            }
             j += 1
         }
 
@@ -155,6 +161,17 @@ public enum MentionSegmenter {
             guard c.unicodeScalars.count == 1,
                   let v = c.unicodeScalars.first?.value,
                   (0x4E00...0x9FA5).contains(v) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func hasAtLeastThirtySixCipherEmojis(chars: [Character], startingAt idx: Int) -> Bool {
+        let needed = 36
+        guard idx + needed <= chars.count else { return false }
+        for k in 0..<needed {
+            if !DisguiseCodec.isEmojiTableCharacter(chars[idx + k]) {
                 return false
             }
         }

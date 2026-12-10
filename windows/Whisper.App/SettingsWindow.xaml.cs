@@ -17,6 +17,7 @@ public partial class SettingsWindow : Window
 {
     private readonly WhisperEngine _engine = new();
     private Guid _editingGroupId;
+    private EncodingStyle? _playgroundStyleOverride;
     private bool _isSyncingUi;
     private bool _isRecordingHotKey;
 
@@ -200,7 +201,8 @@ public partial class SettingsWindow : Window
         {
             GroupPassVisibleBox.Text = profile.Passphrase;
         }
-        HideDotPrefixCheckBox.IsChecked = profile.HideDotPrefix;
+        RebuildEncodingStyleCombo(profile.EncodingStyle);
+        EncodingStyleHintText.Text = profile.EncodingStyle.Subtitle();
 
         bool isDefault = profile.Id == s.SelectedProfileId;
         SetDefaultGroupBtn.IsEnabled = !isDefault;
@@ -233,9 +235,48 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void RebuildEncodingStyleCombo(EncodingStyle selected)
+    {
+        EncodingStyleCombo.Items.Clear();
+        int selectedIndex = 0;
+        for (int i = 0; i < EncodingStyleExtensions.AllStyles.Length; i++)
+        {
+            EncodingStyle st = EncodingStyleExtensions.AllStyles[i];
+            EncodingStyleCombo.Items.Add(new ComboBoxItem
+            {
+                Content = st.DisplayName(),
+                Tag = st
+            });
+            if (st == selected) selectedIndex = i;
+        }
+        EncodingStyleCombo.SelectedIndex = selectedIndex;
+    }
+
     private void RebuildPlaygroundCombo()
     {
         var s = AppSettings.Shared;
+        PlaygroundStyleCombo.Items.Clear();
+        PlaygroundStyleCombo.Items.Add(new ComboBoxItem
+        {
+            Content = $"跟随分组（{s.SelectedProfile.EncodingStyle.ShortBadge()}）",
+            Tag = null
+        });
+        int styleIdx = 0;
+        for (int i = 0; i < EncodingStyleExtensions.AllStyles.Length; i++)
+        {
+            EncodingStyle st = EncodingStyleExtensions.AllStyles[i];
+            PlaygroundStyleCombo.Items.Add(new ComboBoxItem
+            {
+                Content = st.DisplayName(),
+                Tag = st
+            });
+            if (_playgroundStyleOverride.HasValue && _playgroundStyleOverride.Value == st)
+            {
+                styleIdx = i + 1;
+            }
+        }
+        PlaygroundStyleCombo.SelectedIndex = styleIdx;
+
         PlaygroundProfileCombo.Items.Clear();
         int selectedIndex = 0;
         for (int i = 0; i < s.Profiles.Count; i++)
@@ -331,7 +372,7 @@ public partial class SettingsWindow : Window
         PassphraseProfile created = AppSettings.Shared.AddProfile(
             $"秘密分组 {AppSettings.Shared.Profiles.Count}",
             PassphraseProfile.GenerateHighEntropyKey(),
-            hideDotPrefix: false);
+            EncodingStyle.HanziDot);
         _editingGroupId = created.Id;
         RefreshAllUi();
     }
@@ -401,10 +442,22 @@ public partial class SettingsWindow : Window
         t.Start();
     }
 
-    private void OnHideDotChanged(object sender, RoutedEventArgs e)
+    private void OnEncodingStyleChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isSyncingUi) return;
-        AppSettings.Shared.UpdateProfile(_editingGroupId, hideDotPrefix: HideDotPrefixCheckBox.IsChecked == true);
+        if (EncodingStyleCombo.SelectedItem is ComboBoxItem item && item.Tag is EncodingStyle style)
+        {
+            AppSettings.Shared.UpdateProfile(_editingGroupId, encodingStyle: style);
+        }
+    }
+
+    private void OnPlaygroundStyleChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isSyncingUi) return;
+        if (PlaygroundStyleCombo.SelectedItem is ComboBoxItem item)
+        {
+            _playgroundStyleOverride = item.Tag is EncodingStyle st ? st : null;
+        }
     }
 
     private void OnPlaygroundProfileChanged(object sender, SelectionChangedEventArgs e)
@@ -427,12 +480,17 @@ public partial class SettingsWindow : Window
     {
         string input = PlaygroundInputBox.Text;
         PassphraseProfile profile = AppSettings.Shared.SelectedProfile.Clone();
+        if (_playgroundStyleOverride.HasValue)
+        {
+            profile.EncodingStyle = _playgroundStyleOverride.Value;
+        }
         PlaygroundStatusText.Text = "正在加盐加密...";
         try
         {
             string cipher = await Task.Run(() => _engine.Encrypt(input, profile));
             PlaygroundOutputBox.Text = cipher;
-            PlaygroundStatusText.Text = $"已使用「{profile.Name}」转换（共 {cipher.Length} 字符）";
+            int runeCount = cipher.EnumerateRunes().Count();
+            PlaygroundStatusText.Text = $"已用「{profile.Name} · {profile.EncodingStyle.ShortBadge()}」加密 · {runeCount} 字符";
         }
         catch (Exception ex)
         {
@@ -446,6 +504,10 @@ public partial class SettingsWindow : Window
         var profiles = AppSettings.Shared.Profiles.Select(p => p.Clone()).ToList();
         Guid prefId = AppSettings.Shared.SelectedProfileId;
         PassphraseProfile active = AppSettings.Shared.SelectedProfile.Clone();
+        if (_playgroundStyleOverride.HasValue)
+        {
+            active.EncodingStyle = _playgroundStyleOverride.Value;
+        }
 
         PlaygroundStatusText.Text = "正在智能识别...";
         MultiProfileAnalysis analysis = await Task.Run(() =>
@@ -462,7 +524,8 @@ public partial class SettingsWindow : Window
                 {
                     string cipher = await Task.Run(() => _engine.Encrypt(analysis.TextOrError!, active));
                     PlaygroundOutputBox.Text = cipher;
-                    PlaygroundStatusText.Text = $"识别为明文 → 已使用「{active.Name}」加密";
+                    int runeCount = cipher.EnumerateRunes().Count();
+                    PlaygroundStatusText.Text = $"识别为明文 → 已用「{active.Name} · {active.EncodingStyle.ShortBadge()}」加密（{runeCount} 字符）";
                 }
                 catch (Exception ex)
                 {

@@ -62,12 +62,18 @@ public sealed class WhisperEngine
     }
 
     public string Encrypt(string plaintext, PassphraseProfile profile) =>
-        Encrypt(plaintext, profile.Passphrase, profile.HideDotPrefix);
+        Encrypt(plaintext, profile.Passphrase, profile.EncodingStyle);
 
     public string Encrypt(
         string plaintext,
         string passphrase = SaltedCrypto.DefaultPassphrase,
-        bool hideDotPrefix = false)
+        bool hideDotPrefix = false) =>
+        Encrypt(plaintext, passphrase, hideDotPrefix ? EncodingStyle.HanziStealth : EncodingStyle.HanziDot);
+
+    public string Encrypt(
+        string plaintext,
+        string passphrase,
+        EncodingStyle style)
     {
         if (string.IsNullOrWhiteSpace(plaintext))
             throw new WhisperCryptoException(WhisperCryptoErrorCode.EmptyInput);
@@ -94,7 +100,7 @@ public sealed class WhisperEngine
                     {
                         SaltedBitStream stream = _crypto.EncryptToBitStream(core, passphrase);
                         outSb.Append(leadWs);
-                        outSb.Append(HanziCodec.Encode(stream, includePrefix: !hideDotPrefix));
+                        outSb.Append(DisguiseCodec.Encode(stream, style));
                         outSb.Append(trailWs);
                         encryptedChunks++;
                     }
@@ -113,7 +119,7 @@ public sealed class WhisperEngine
         SmartTransformResult result = SmartAnalyzeAndTransform(
             disguisedText,
             passphrase,
-            hideDotPrefix: false,
+            EncodingStyle.HanziDot,
             allowEncryptPlaintext: false);
 
         if (result.Kind == SmartTransformKind.Decrypted)
@@ -126,15 +132,14 @@ public sealed class WhisperEngine
             var (_, core, _) = SplitOuterWhitespace(seg.Content);
             if (core.Length == 0) continue;
 
-            HanziDecodeAnalysis analysis = HanziCodec.Analyze(core);
+            DisguiseAnalysis analysis = DisguiseCodec.Analyze(core);
             switch (analysis.Kind)
             {
-                case HanziDecodeAnalysisKind.ExplicitDotComplete:
-                case HanziDecodeAnalysisKind.ImplicitNoDotCandidate:
-                    SaltedBitStream stream = SaltedCrypto.UnpackFromSymbols(analysis.Symbols!, HanziCodec.BitsPerHanzi);
-                    _ = _crypto.DecryptFromBitStream(stream, passphrase);
+                case DisguiseAnalysisKind.ExplicitCiphertext:
+                case DisguiseAnalysisKind.ImplicitCandidate:
+                    _ = _crypto.DecryptFromBitStream(analysis.Stream!, passphrase);
                     break;
-                case HanziDecodeAnalysisKind.ExplicitDotInvalid:
+                case DisguiseAnalysisKind.ExplicitInvalid:
                     throw new WhisperCryptoException(WhisperCryptoErrorCode.TruncatedData);
             }
         }
@@ -145,7 +150,17 @@ public sealed class WhisperEngine
         string selectedText,
         string passphrase = SaltedCrypto.DefaultPassphrase,
         bool hideDotPrefix = false) =>
-        SmartAnalyzeAndTransform(selectedText, passphrase, hideDotPrefix, allowEncryptPlaintext: true);
+        SmartAnalyzeAndTransform(
+            selectedText,
+            passphrase,
+            hideDotPrefix ? EncodingStyle.HanziStealth : EncodingStyle.HanziDot,
+            allowEncryptPlaintext: true);
+
+    public SmartTransformResult SmartTransform(
+        string selectedText,
+        string passphrase,
+        EncodingStyle style) =>
+        SmartAnalyzeAndTransform(selectedText, passphrase, style, allowEncryptPlaintext: true);
 
     public MultiProfileAnalysis AnalyzeForMultiProfile(
         string selectedText,
@@ -208,21 +223,12 @@ public sealed class WhisperEngine
                         break;
                     }
 
-                    HanziDecodeAnalysis analysis = HanziCodec.Analyze(core);
+                    DisguiseAnalysis analysis = DisguiseCodec.Analyze(core);
                     switch (analysis.Kind)
                     {
-                        case HanziDecodeAnalysisKind.ExplicitDotComplete:
+                        case DisguiseAnalysisKind.ExplicitCiphertext:
                         {
-                            SaltedBitStream stream;
-                            try
-                            {
-                                stream = SaltedCrypto.UnpackFromSymbols(analysis.Symbols!, HanziCodec.BitsPerHanzi);
-                            }
-                            catch (WhisperCryptoException ex)
-                            {
-                                return MultiProfileAnalysis.Error(ex.Message);
-                            }
-
+                            SaltedBitStream stream = analysis.Stream!;
                             string? matchedPlain = null;
                             PassphraseProfile? matchedProfile = null;
                             foreach (PassphraseProfile profile in orderedProfiles)
@@ -251,33 +257,26 @@ public sealed class WhisperEngine
                             }
                             break;
                         }
-                        case HanziDecodeAnalysisKind.ExplicitDotInvalid:
+                        case DisguiseAnalysisKind.ExplicitInvalid:
                             return MultiProfileAnalysis.Error(analysis.ErrorReason!);
 
-                        case HanziDecodeAnalysisKind.ImplicitNoDotCandidate:
+                        case DisguiseAnalysisKind.ImplicitCandidate:
                         {
+                            SaltedBitStream stream = analysis.Stream!;
                             string? matchedPlain = null;
                             PassphraseProfile? matchedProfile = null;
-                            try
+                            foreach (PassphraseProfile profile in orderedProfiles)
                             {
-                                SaltedBitStream stream = SaltedCrypto.UnpackFromSymbols(analysis.Symbols!, HanziCodec.BitsPerHanzi);
-                                foreach (PassphraseProfile profile in orderedProfiles)
+                                try
                                 {
-                                    try
-                                    {
-                                        matchedPlain = _crypto.DecryptFromBitStream(stream, profile.Passphrase);
-                                        matchedProfile = profile;
-                                        break;
-                                    }
-                                    catch
-                                    {
-                                        // Try next profile
-                                    }
+                                    matchedPlain = _crypto.DecryptFromBitStream(stream, profile.Passphrase);
+                                    matchedProfile = profile;
+                                    break;
                                 }
-                            }
-                            catch
-                            {
-                                // Treat as plaintext fallback
+                                catch
+                                {
+                                    // Try next profile
+                                }
                             }
 
                             if (matchedPlain is not null && matchedProfile is not null)
@@ -293,7 +292,7 @@ public sealed class WhisperEngine
                             }
                             break;
                         }
-                        case HanziDecodeAnalysisKind.NotCiphertext:
+                        case DisguiseAnalysisKind.NotCiphertext:
                             plaintextCount++;
                             evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
                             break;
@@ -326,7 +325,7 @@ public sealed class WhisperEngine
     private SmartTransformResult SmartAnalyzeAndTransform(
         string selectedText,
         string passphrase,
-        bool hideDotPrefix,
+        EncodingStyle style,
         bool allowEncryptPlaintext)
     {
         if (string.IsNullOrWhiteSpace(selectedText))
@@ -357,14 +356,13 @@ public sealed class WhisperEngine
                         break;
                     }
 
-                    HanziDecodeAnalysis analysis = HanziCodec.Analyze(core);
+                    DisguiseAnalysis analysis = DisguiseCodec.Analyze(core);
                     switch (analysis.Kind)
                     {
-                        case HanziDecodeAnalysisKind.ExplicitDotComplete:
+                        case DisguiseAnalysisKind.ExplicitCiphertext:
                             try
                             {
-                                SaltedBitStream stream = SaltedCrypto.UnpackFromSymbols(analysis.Symbols!, HanziCodec.BitsPerHanzi);
-                                string plain = _crypto.DecryptFromBitStream(stream, passphrase);
+                                string plain = _crypto.DecryptFromBitStream(analysis.Stream!, passphrase);
                                 decryptedCount++;
                                 evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, plain, trailWs));
                             }
@@ -374,14 +372,13 @@ public sealed class WhisperEngine
                             }
                             break;
 
-                        case HanziDecodeAnalysisKind.ExplicitDotInvalid:
+                        case DisguiseAnalysisKind.ExplicitInvalid:
                             return new SmartTransformResult(SmartTransformKind.Error, analysis.ErrorReason!);
 
-                        case HanziDecodeAnalysisKind.ImplicitNoDotCandidate:
+                        case DisguiseAnalysisKind.ImplicitCandidate:
                             try
                             {
-                                SaltedBitStream stream = SaltedCrypto.UnpackFromSymbols(analysis.Symbols!, HanziCodec.BitsPerHanzi);
-                                string plain = _crypto.DecryptFromBitStream(stream, passphrase);
+                                string plain = _crypto.DecryptFromBitStream(analysis.Stream!, passphrase);
                                 decryptedCount++;
                                 evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, plain, trailWs));
                             }
@@ -392,7 +389,7 @@ public sealed class WhisperEngine
                             }
                             break;
 
-                        case HanziDecodeAnalysisKind.NotCiphertext:
+                        case DisguiseAnalysisKind.NotCiphertext:
                             plaintextCount++;
                             evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
                             break;
@@ -435,7 +432,7 @@ public sealed class WhisperEngine
                     case TokenKind.Plaintext:
                         SaltedBitStream stream = _crypto.EncryptToBitStream(tok.Part2, passphrase);
                         outSb.Append(tok.Part1);
-                        outSb.Append(HanziCodec.Encode(stream, includePrefix: !hideDotPrefix));
+                        outSb.Append(DisguiseCodec.Encode(stream, style));
                         outSb.Append(tok.Part3);
                         break;
                 }

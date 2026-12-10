@@ -70,6 +70,48 @@ if FileManager.default.fileExists(atPath: vocabSpecURL.path) {
     assertTrue(false, "Missing spec/vocabulary_4096.txt at \(vocabSpecURL.path)")
 }
 
+let mojibakeSpecURL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent() // WhisperSelfTest
+    .deletingLastPathComponent() // Sources
+    .deletingLastPathComponent() // macos
+    .deletingLastPathComponent() // repo root
+    .appendingPathComponent("spec/mojibake_4096.txt")
+if FileManager.default.fileExists(atPath: mojibakeSpecURL.path) {
+    let diskMoj = try String(contentsOf: mojibakeSpecURL, encoding: .utf8)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    assertTrue(diskMoj == DisguiseCodec.frozenMojibake4096String, "spec/mojibake_4096.txt does not match DisguiseCodec.frozenMojibake4096String")
+} else {
+    assertTrue(false, "Missing spec/mojibake_4096.txt at \(mojibakeSpecURL.path)")
+}
+assertTrue(DisguiseCodec.mojibakeVocabulary.count == 4096, "Mojibake vocabulary count \(DisguiseCodec.mojibakeVocabulary.count) != 4096")
+assertTrue(Set(DisguiseCodec.mojibakeVocabulary).count == 4096, "Mojibake vocabulary has duplicates")
+let vocabSet = Set(HanziCodec.vocabulary)
+for ch in DisguiseCodec.mojibakeVocabulary {
+    assertTrue(!vocabSet.contains(ch), "Mojibake table must be disjoint from vocabulary_4096: \(ch)")
+    assertTrue(!"锘锟斤拷".contains(ch), "Mojibake table must exclude decoration char: \(ch)")
+}
+
+let emojiSpecURL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent() // WhisperSelfTest
+    .deletingLastPathComponent() // Sources
+    .deletingLastPathComponent() // macos
+    .deletingLastPathComponent() // repo root
+    .appendingPathComponent("spec/emoji_256.txt")
+if FileManager.default.fileExists(atPath: emojiSpecURL.path) {
+    let diskEmoji = try String(contentsOf: emojiSpecURL, encoding: .utf8)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    assertTrue(diskEmoji == DisguiseCodec.frozenEmoji256String, "spec/emoji_256.txt does not match DisguiseCodec.frozenEmoji256String")
+} else {
+    assertTrue(false, "Missing spec/emoji_256.txt at \(emojiSpecURL.path)")
+}
+assertTrue(DisguiseCodec.emojiVocabulary.count == 256, "Emoji vocabulary count \(DisguiseCodec.emojiVocabulary.count) != 256")
+assertTrue(Set(DisguiseCodec.emojiVocabulary.map(\.value)).count == 256, "Emoji vocabulary has duplicate scalars")
+for scalar in DisguiseCodec.emojiVocabulary {
+    assertTrue(scalar.properties.isEmoji && scalar.properties.isEmojiPresentation && !scalar.properties.isEmojiModifierBase,
+               "Invalid Emoji-256 scalar: U+\(String(scalar.value, radix: 16))")
+    assertTrue(String(scalar).count == 1, "Multi-character scalar leaked")
+}
+
 print("🔎 [3/8] Verifying Cross-Platform CompactTextCodec & Raw DEFLATE...")
 let codecSamples = [
     "a",
@@ -127,7 +169,51 @@ for sample in samples {
     assertTrue(engine.smartTransform(cDot) == .decrypted(sample), "Smart decrypt failed for · ciphertext")
     assertTrue(engine.smartTransform(cStealth) == .decrypted(sample), "Stealth no-dot auto-decrypt failed")
     assertTrue(engine.smartTransform(" \n \(cStealth) \n ") == .decrypted(sample), "Whitespace-padded stealth decrypt failed")
+
+    for style in EncodingStyle.allCases {
+        let disguised = try engine.encrypt(sample, style: style)
+        do {
+            let dec = try engine.decrypt(disguised)
+            assertTrue(dec == sample, "Decrypt mismatch for style \(style.rawValue)")
+        } catch {
+            assertTrue(false, "Decrypt threw \(error) for sample='\(sample)' style=\(style.rawValue) disguised='\(disguised)'")
+        }
+        assertTrue(engine.smartTransform(disguised) == .decrypted(sample), "Smart decrypt failed for style \(style.rawValue)")
+    }
 }
+
+// Verify compactness bounds on minimal packet ("在", 36B) and typical short CJK ("今晚老地方见，别迟到！", 52B)
+let minSample = "在"
+let mojMin = try engine.encrypt(minSample, style: .mojibake)
+assertTrue(mojMin.hasPrefix("锘\u{FFFD}") && mojMin.contains("\u{FFFD}") && mojMin.contains("锟斤拷"), "Mojibake sample missing authentic markers")
+assertTrue(mojMin.count >= 35 && mojMin.count <= 47, "Minimal mojibake length \(mojMin.count) out of [35, 47]")
+assertTrue(try engine.encrypt(minSample, style: .techToken).count == 53, "Minimal tech token must be 53 ASCII chars")
+assertTrue(try engine.encrypt(minSample, style: .emoji).count == 36, "Minimal emoji must be 36 Emojis")
+
+let compactSample = "今晚老地方见，别迟到！"
+let mojSample = try engine.encrypt(compactSample, style: .mojibake)
+assertTrue(mojSample.hasPrefix("锘\u{FFFD}") && mojSample.contains("\u{FFFD}") && mojSample.contains("锟斤拷"), "Mojibake sample missing authentic markers")
+assertTrue(mojSample.count <= 60, "Short CJK mojibake length \(mojSample.count) exceeded 60 chars")
+// Forgiving decrypt if user missed leading '锘' or trailing '\u{FFFD}'
+let mojNoLead = String(mojSample.dropFirst())
+assertTrue(try engine.decrypt(mojNoLead) == compactSample, "Mojibake decrypt failed without leading '锘'")
+if mojSample.last == "\u{FFFD}" {
+    assertTrue(try engine.decrypt(String(mojSample.dropLast())) == compactSample, "Mojibake decrypt failed without trailing U+FFFD")
+}
+
+let tkSample = try engine.encrypt(compactSample, style: .techToken)
+assertTrue(tkSample.hasPrefix("tk_") && tkSample.count == 75 && !tkSample.contains("-"), "Tech token compactness failed: len=\(tkSample.count)")
+
+let emoSample = try engine.encrypt(compactSample, style: .emoji)
+assertTrue(emoSample.count == 52, "Emoji compactness failed: len=\(emoSample.count)")
+
+// Legacy vault JSON migration (`hideDotPrefix` -> `encodingStyle`)
+let legacyTrueJson = #"{"id":"11111111-1111-1111-1111-111111111111","name":"LegacyStealth","passphrase":"abc","hideDotPrefix":true}"#
+let legacyTrueDecoded = try JSONDecoder().decode(PassphraseProfile.self, from: Data(legacyTrueJson.utf8))
+assertTrue(legacyTrueDecoded.encodingStyle == .hanziStealth && legacyTrueDecoded.hideDotPrefix, "Legacy hideDotPrefix=true migration failed")
+let legacyFalseJson = #"{"id":"22222222-2222-2222-2222-222222222222","name":"LegacyDot","passphrase":"abc","hideDotPrefix":false}"#
+let legacyFalseDecoded = try JSONDecoder().decode(PassphraseProfile.self, from: Data(legacyFalseJson.utf8))
+assertTrue(legacyFalseDecoded.encodingStyle == .hanziDot && !legacyFalseDecoded.hideDotPrefix, "Legacy hideDotPrefix=false migration failed")
 
 print("🔎 [5/8] Verifying WeChat @mention preservation (Standard & Stealth Modes)...")
 let wxSpace = "\u{2005}"
@@ -144,6 +230,50 @@ if case .encrypted(let enc1Stealth) = engine.smartTransform(atMsg1, hideDotPrefi
     print("  ✅ 无 · 隐蔽模式 + @提及加密后：\(enc1Stealth)")
 } else {
     assertTrue(false, "Failed stealth @张三 test")
+}
+
+for style in EncodingStyle.allCases {
+    let styledWithAt = try engine.encrypt("@张三\(wxSpace)今晚老地方见，别迟到！", style: style)
+    assertTrue(styledWithAt.hasPrefix("@张三\(wxSpace)"), "Missing @张三 prefix for style \(style.rawValue)")
+    assertTrue(try engine.decrypt(styledWithAt) == "今晚老地方见，别迟到！", "Decrypt @张三 failed for style \(style.rawValue)")
+    assertTrue(engine.smartTransform(styledWithAt) == .decrypted("今晚老地方见，别迟到！"), "Smart decrypt @张三 failed for style \(style.rawValue)")
+}
+
+// Verify tamper & truncation rejection for mojibake, techToken & emoji
+for style in [EncodingStyle.mojibake, .techToken, .emoji] {
+    let encStyle = try engine.encrypt("跨样式防篡改校验测试", passphrase: "tamper-pass", style: style)
+    if case .error = engine.smartTransform(encStyle, passphrase: "wrong-pass") {
+        // ok
+    } else {
+        assertTrue(false, "Wrong key must return .error for style \(style.rawValue)")
+    }
+    if case .error = engine.smartTransform(String(encStyle.dropLast(4)), passphrase: "tamper-pass") {
+        // ok
+    } else {
+        assertTrue(false, "Truncated cipher must return .error for style \(style.rawValue)")
+    }
+    var arr = Array(encStyle)
+    let targetIdx = arr.count / 2
+    if style == .techToken {
+        arr[targetIdx] = (arr[targetIdx] == "A") ? "B" : "A"
+    } else if style == .emoji {
+        let rep = Character(DisguiseCodec.emojiVocabulary[0])
+        let alt = Character(DisguiseCodec.emojiVocabulary[1])
+        arr[targetIdx] = (arr[targetIdx] == rep) ? alt : rep
+    } else {
+        let rep = DisguiseCodec.mojibakeVocabulary[0]
+        let alt = DisguiseCodec.mojibakeVocabulary[1]
+        let idx = arr.firstIndex(where: { ch in
+            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+            return DisguiseCodec.mojibakeScalarToIndex[scalar.value] != nil
+        })!
+        arr[idx] = (arr[idx] == rep) ? alt : rep
+    }
+    if case .error = engine.smartTransform(String(arr), passphrase: "tamper-pass") {
+        // ok
+    } else {
+        assertTrue(false, "Tampered cipher must fail Poly1305 for style \(style.rawValue)")
+    }
 }
 
 let complexPrefix = "@Lily · 设计（上海）🏃\(wxSpace)@王总-A组\(wxSpace)"
@@ -216,19 +346,25 @@ for len in 1...150 {
 }
 
 print("🔎 [8/8] Verifying Multi-Profile Auto-Decryption & Deterministic Cross-Platform Test Vectors...")
-let profileDefault = PassphraseProfile(name: "默认通用", passphrase: SaltedCrypto.defaultPassphrase, hideDotPrefix: false)
-let profileFriends = PassphraseProfile(name: "老友群", passphrase: "wsp-ABCDEFG-HJKLMNP-QRSTUVW-2345678", hideDotPrefix: false)
-let profileStealth = PassphraseProfile(name: "隐蔽审查组", passphrase: "stealth-custom-passphrase", hideDotPrefix: true)
-let allProfiles = [profileDefault, profileFriends, profileStealth]
+let profileDefault = PassphraseProfile(name: "默认通用", passphrase: SaltedCrypto.defaultPassphrase, encodingStyle: .hanziDot)
+let profileFriends = PassphraseProfile(name: "老友群", passphrase: "wsp-ABCDEFG-HJKLMNP-QRSTUVW-2345678", encodingStyle: .mojibake)
+let profileStealth = PassphraseProfile(name: "隐蔽审查组", passphrase: "stealth-custom-passphrase", encodingStyle: .hanziStealth)
+let profileTech = PassphraseProfile(name: "研发联调", passphrase: "tech-token-custom-key-2026", encodingStyle: .techToken)
+let profileEmoji = PassphraseProfile(name: "表情包群", passphrase: "emoji-chat-custom-key-2026", encodingStyle: .emoji)
+let allProfiles = [profileDefault, profileFriends, profileStealth, profileTech, profileEmoji]
 
 for targetProfile in allProfiles {
     let plain = "测试分组「\(targetProfile.name)」今晚老地方见！"
     let inputWithAt = "@张三\(wxSpace)\(plain)"
     let enc = try engine.encrypt(inputWithAt, using: targetProfile)
-    if targetProfile.hideDotPrefix {
+    if targetProfile.encodingStyle == .hanziStealth {
         assertTrue(!enc.contains("·"), "Stealth profile should omit · prefix")
-    } else {
+    } else if targetProfile.encodingStyle == .hanziDot {
         assertTrue(enc.hasPrefix("@张三\(wxSpace)·"), "Standard profile should include · prefix")
+    } else if targetProfile.encodingStyle == .mojibake {
+        assertTrue(enc.hasPrefix("@张三\(wxSpace)锘\u{FFFD}"), "Mojibake profile should include 锘\\u{FFFD} prefix")
+    } else if targetProfile.encodingStyle == .techToken {
+        assertTrue(enc.hasPrefix("@张三\(wxSpace)tk_"), "TechToken profile should include tk_ prefix")
     }
     let analysis = engine.analyzeForMultiProfile(
         enc,
@@ -269,10 +405,16 @@ let v1Stream = try fuzzCrypto.encryptToBitStreamDeterministic(
     nonce: v1Nonce,
     paddingBytes: v1Pad
 )
-let v1HanziDot = HanziCodec.encode(stream: v1Stream, includePrefix: true)
-let v1HanziNoDot = HanziCodec.encode(stream: v1Stream, includePrefix: false)
+let v1HanziDot = DisguiseCodec.encode(stream: v1Stream, style: .hanziDot)
+let v1HanziNoDot = DisguiseCodec.encode(stream: v1Stream, style: .hanziStealth)
+let v1Mojibake = DisguiseCodec.encode(stream: v1Stream, style: .mojibake)
+let v1TechToken = DisguiseCodec.encode(stream: v1Stream, style: .techToken)
+let v1Emoji = DisguiseCodec.encode(stream: v1Stream, style: .emoji)
 assertTrue(try engine.decrypt(v1HanziDot, passphrase: v1Pass) == v1Plain, "Vector 1 dot decrypt failed")
 assertTrue(try engine.decrypt(v1HanziNoDot, passphrase: v1Pass) == v1Plain, "Vector 1 no-dot decrypt failed")
+assertTrue(try engine.decrypt(v1Mojibake, passphrase: v1Pass) == v1Plain, "Vector 1 mojibake decrypt failed")
+assertTrue(try engine.decrypt(v1TechToken, passphrase: v1Pass) == v1Plain, "Vector 1 techToken decrypt failed")
+assertTrue(try engine.decrypt(v1Emoji, passphrase: v1Pass) == v1Plain, "Vector 1 emoji decrypt failed")
 
 let v2Pass = SaltedCrypto.defaultPassphrase
 let v2Plain = String(repeating: "Whisper跨平台协议测试，支持中英文、标点与长文本压缩！", count: 3)
@@ -286,10 +428,16 @@ let v2Stream = try fuzzCrypto.encryptToBitStreamDeterministic(
     nonce: v2Nonce,
     paddingBytes: v2Pad
 )
-let v2HanziDot = HanziCodec.encode(stream: v2Stream, includePrefix: true)
-let v2HanziNoDot = HanziCodec.encode(stream: v2Stream, includePrefix: false)
+let v2HanziDot = DisguiseCodec.encode(stream: v2Stream, style: .hanziDot)
+let v2HanziNoDot = DisguiseCodec.encode(stream: v2Stream, style: .hanziStealth)
+let v2Mojibake = DisguiseCodec.encode(stream: v2Stream, style: .mojibake)
+let v2TechToken = DisguiseCodec.encode(stream: v2Stream, style: .techToken)
+let v2Emoji = DisguiseCodec.encode(stream: v2Stream, style: .emoji)
 assertTrue(try engine.decrypt(v2HanziDot, passphrase: v2Pass) == v2Plain, "Vector 2 dot decrypt failed")
 assertTrue(try engine.decrypt(v2HanziNoDot, passphrase: v2Pass) == v2Plain, "Vector 2 no-dot decrypt failed")
+assertTrue(try engine.decrypt(v2Mojibake, passphrase: v2Pass) == v2Plain, "Vector 2 mojibake decrypt failed")
+assertTrue(try engine.decrypt(v2TechToken, passphrase: v2Pass) == v2Plain, "Vector 2 techToken decrypt failed")
+assertTrue(try engine.decrypt(v2Emoji, passphrase: v2Pass) == v2Plain, "Vector 2 emoji decrypt failed")
 
 struct VectorEntry: Codable, Equatable {
     let name: String
@@ -302,6 +450,9 @@ struct VectorEntry: Codable, Equatable {
     let ciphertextAndTagHex: String
     let hanziWithDot: String
     let hanziNoDot: String
+    let mojibake: String
+    let techToken: String
+    let emoji: String
 }
 
 struct VectorFile: Codable, Equatable {
@@ -332,7 +483,10 @@ let generatedFile = VectorFile(
             messageKeyHex: hexString(v1MessageKeyData),
             ciphertextAndTagHex: hexString(v1Stream.ciphertextAndTag),
             hanziWithDot: v1HanziDot,
-            hanziNoDot: v1HanziNoDot
+            hanziNoDot: v1HanziNoDot,
+            mojibake: v1Mojibake,
+            techToken: v1TechToken,
+            emoji: v1Emoji
         ),
         VectorEntry(
             name: "long_deflated_default_passphrase",
@@ -344,7 +498,10 @@ let generatedFile = VectorFile(
             messageKeyHex: hexString(v2MessageKeyData),
             ciphertextAndTagHex: hexString(v2Stream.ciphertextAndTag),
             hanziWithDot: v2HanziDot,
-            hanziNoDot: v2HanziNoDot
+            hanziNoDot: v2HanziNoDot,
+            mojibake: v2Mojibake,
+            techToken: v2TechToken,
+            emoji: v2Emoji
         )
     ]
 )

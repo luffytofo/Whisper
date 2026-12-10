@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "${MACOS_DIR}/.." && pwd)"
 APP_NAME="Whisper"
 APP_BUNDLE="${REPO_ROOT}/dist/${APP_NAME}.app"
 ICON_PATH="${MACOS_DIR}/Resources/AppIcon.icns"
-APP_VERSION="${APP_VERSION:-1.3.0}"
+APP_VERSION="${APP_VERSION:-1.4.0}"
 
 if [[ ! -f "${ICON_PATH}" ]]; then
     echo "🎨 Generating AppIcon.icns..."
@@ -64,7 +64,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << EOF
     <key>CFBundleShortVersionString</key>
     <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>

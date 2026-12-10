@@ -144,10 +144,10 @@ public sealed class AppSettings
         SettingsChanged?.Invoke();
     }
 
-    public PassphraseProfile AddProfile(string name, string passphrase, bool hideDotPrefix = false)
+    public PassphraseProfile AddProfile(string name, string passphrase, EncodingStyle encodingStyle = EncodingStyle.HanziDot)
     {
         string cleanName = string.IsNullOrWhiteSpace(name) ? $"口令组 {Profiles.Count + 1}" : name.Trim();
-        var profile = new PassphraseProfile(Guid.NewGuid(), cleanName, passphrase, hideDotPrefix);
+        var profile = new PassphraseProfile(Guid.NewGuid(), cleanName, passphrase, encodingStyle);
         Profiles.Add(profile);
         SelectedProfileId = profile.Id;
         SaveVaultNow();
@@ -157,7 +157,7 @@ public sealed class AppSettings
         return profile;
     }
 
-    public void UpdateProfile(Guid id, string? name = null, string? passphrase = null, bool? hideDotPrefix = null)
+    public void UpdateProfile(Guid id, string? name = null, string? passphrase = null, bool? hideDotPrefix = null, EncodingStyle? encodingStyle = null)
     {
         int idx = Profiles.FindIndex(p => p.Id == id);
         if (idx < 0) return;
@@ -176,7 +176,12 @@ public sealed class AppSettings
             changed = true;
             secretChanged = true;
         }
-        if (hideDotPrefix.HasValue && p.HideDotPrefix != hideDotPrefix.Value)
+        if (encodingStyle.HasValue && p.EncodingStyle != encodingStyle.Value)
+        {
+            p.EncodingStyle = encodingStyle.Value;
+            changed = true;
+        }
+        else if (hideDotPrefix.HasValue && p.HideDotPrefix != hideDotPrefix.Value)
         {
             p.HideDotPrefix = hideDotPrefix.Value;
             changed = true;

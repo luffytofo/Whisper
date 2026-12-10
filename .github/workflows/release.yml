@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.3.0)'
+        description: 'Release tag (e.g. v1.4.0)'
         required: true
-        default: 'v1.3.0'
+        default: 'v1.4.0'
 
 permissions:
   contents: write
@@ -126,11 +126,20 @@ jobs:
             release-assets/Whisper-Windows-x64-Portable.zip
             release-assets/Whisper-Windows-x64-Portable.zip.sha256
           body: |
-            ### Whisper ${{ env.TAG_NAME }} (macOS & Windows 跨平台双端互通)
+            ### Whisper ${{ env.TAG_NAME }} (macOS & Windows 跨平台双端互通 · 5 种伪装样式)
+
+            #### 本版核心更新
+            - **新增 5 种高密度紧凑伪装样式**（发送按分组自选外观，接收全自动跨样式识别解码）：
+              1. **纯汉字 · 经典标记**（`·` + 4,096 端正汉字）
+              2. **纯汉字 · 隐蔽无前缀**（无 `·` 反正则特征扫描）
+              3. **仿真乱码 · `U+FFFD` 损坏风**（独立 4,096 真实 `UTF-8 → GBK` 错码字表 + `锘 / 锟斤拷 / U+FFFD`）
+              4. **技术参数 · `tk_` Token 风**（纯 `[A-Za-z0-9_]`，微信双击一键整段全选）
+              5. **日常表情串 · Emoji 256**（单码点常见 Emoji，零体积膨胀）
+            - 口令分组配置向下无损兼容旧版加密库，试炼场支持即时切换 5 种样式预览。
 
             #### macOS (13.0+ Universal · Apple Silicon & Intel)
             1. 下载 `Whisper.dmg`，双击挂载后将 `Whisper.app` 拖入 `Applications`。
-            2. 若首次打开遇未签名提示，请右键 `Whisper.app` →「打开」或终端运行 `xattr -cr /Applications/Whisper.app`。
+            2. 首次打开若提示「Apple 无法验证…」：点击 **「完成」** → 打开 **系统设置 → 隐私与安全性** 滑到底部 → 点击 **「仍要打开」**（或在终端执行一次 `xattr -cr /Applications/Whisper.app`）。
             3. 启动后按提示开启 **系统设置 → 隐私与安全性 → 辅助功能** 权限（默认快捷键 `⌃⇧E`）。
 
             #### Windows (Windows 10 / 11 x64 · 无需安装 .NET 运行时)
@@ -138,4 +147,4 @@ jobs:
             2. 若 SmartScreen 弹窗，点击「更多信息」→「仍要运行」；后台驻留右下角托盘（默认快捷键 `Ctrl + Shift + E`）。
 
             #### 校验和 (SHA-256)
-            所有安装包均附带 `.sha256` 校验文件，Mac / Windows / Linux 均可与同组别好友 **100% 密文互通**。
+            所有安装包均附带 `.sha256` 校验文件，Mac / Windows 均可与同组别好友 **跨样式 100% 密文互通**。

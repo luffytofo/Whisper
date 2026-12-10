@@ -1,26 +1,107 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Whisper.Core;
 
+public enum EncodingStyle
+{
+    HanziDot,
+    HanziStealth,
+    Mojibake,
+    TechToken,
+    Emoji
+}
+
+public static class EncodingStyleExtensions
+{
+    public static EncodingStyle[] AllStyles { get; } =
+    {
+        EncodingStyle.HanziDot,
+        EncodingStyle.HanziStealth,
+        EncodingStyle.Mojibake,
+        EncodingStyle.TechToken,
+        EncodingStyle.Emoji
+    };
+
+    public static string ToWireString(this EncodingStyle style) => style switch
+    {
+        EncodingStyle.HanziDot => "hanzi_dot",
+        EncodingStyle.HanziStealth => "hanzi_stealth",
+        EncodingStyle.Mojibake => "mojibake",
+        EncodingStyle.TechToken => "tech_token",
+        EncodingStyle.Emoji => "emoji",
+        _ => "hanzi_dot"
+    };
+
+    public static EncodingStyle FromWireString(string? raw, bool fallbackHideDot = false) => raw switch
+    {
+        "hanzi_dot" => EncodingStyle.HanziDot,
+        "hanzi_stealth" => EncodingStyle.HanziStealth,
+        "mojibake" => EncodingStyle.Mojibake,
+        "tech_token" => EncodingStyle.TechToken,
+        "emoji" => EncodingStyle.Emoji,
+        _ => fallbackHideDot ? EncodingStyle.HanziStealth : EncodingStyle.HanziDot
+    };
+
+    public static string DisplayName(this EncodingStyle style) => style switch
+    {
+        EncodingStyle.HanziDot => "纯汉字 · 经典标记",
+        EncodingStyle.HanziStealth => "纯汉字 · 隐蔽无前缀",
+        EncodingStyle.Mojibake => "仿真乱码 · U+FFFD",
+        EncodingStyle.TechToken => "技术参数 · tk_ Token",
+        EncodingStyle.Emoji => "日常表情串 · Emoji",
+        _ => "纯汉字 · 经典标记"
+    };
+
+    public static string ShortBadge(this EncodingStyle style) => style switch
+    {
+        EncodingStyle.HanziDot => "·汉字",
+        EncodingStyle.HanziStealth => "无·",
+        EncodingStyle.Mojibake => "乱码",
+        EncodingStyle.TechToken => "tk_",
+        EncodingStyle.Emoji => "表情",
+        _ => "·汉字"
+    };
+
+    public static string Subtitle(this EncodingStyle style) => style switch
+    {
+        EncodingStyle.HanziDot => "开头带「·」+ 端正汉字（最短 26 字）· 接收全自动识别",
+        EncodingStyle.HanziStealth => "无「·」纯汉字（最短 25 字，防前缀特征）· 接收全自动识别",
+        EncodingStyle.Mojibake => "真实 GBK 损坏乱码（锘 / 锟斤拷 / \uFFFD）· 接收全自动识别",
+        EncodingStyle.TechToken => "伪装接口参数 tk_…（双击整段全选）· 接收全自动识别",
+        EncodingStyle.Emoji => "纯日常 Emoji 表情串（最短 36 个）· 接收全自动识别",
+        _ => "开头带「·」+ 端正汉字（最短 26 字）· 接收全自动识别"
+    };
+}
+
+[JsonConverter(typeof(PassphraseProfileJsonConverter))]
 public sealed class PassphraseProfile : IEquatable<PassphraseProfile>
 {
-    [JsonPropertyName("id")]
     public Guid Id { get; set; }
-
-    [JsonPropertyName("name")]
     public string Name { get; set; } = "";
-
-    [JsonPropertyName("passphrase")]
     public string Passphrase { get; set; } = "";
+    public EncodingStyle EncodingStyle { get; set; } = EncodingStyle.HanziDot;
 
-    [JsonPropertyName("hideDotPrefix")]
-    public bool HideDotPrefix { get; set; }
+    [JsonIgnore]
+    public bool HideDotPrefix
+    {
+        get => EncodingStyle == EncodingStyle.HanziStealth;
+        set => EncodingStyle = value ? EncodingStyle.HanziStealth : EncodingStyle.HanziDot;
+    }
 
     public PassphraseProfile()
     {
         Id = Guid.NewGuid();
+    }
+
+    public PassphraseProfile(Guid id, string name, string passphrase, EncodingStyle encodingStyle)
+    {
+        Id = id;
+        Name = name;
+        Passphrase = passphrase;
+        EncodingStyle = encodingStyle;
     }
 
     public PassphraseProfile(Guid id, string name, string passphrase, bool hideDotPrefix = false)
@@ -28,7 +109,7 @@ public sealed class PassphraseProfile : IEquatable<PassphraseProfile>
         Id = id;
         Name = name;
         Passphrase = passphrase;
-        HideDotPrefix = hideDotPrefix;
+        EncodingStyle = hideDotPrefix ? EncodingStyle.HanziStealth : EncodingStyle.HanziDot;
     }
 
     [JsonIgnore]
@@ -43,9 +124,9 @@ public sealed class PassphraseProfile : IEquatable<PassphraseProfile>
         Guid.NewGuid(),
         "默认通用",
         SaltedCrypto.DefaultPassphrase,
-        hideDotPrefix: false);
+        EncodingStyle.HanziDot);
 
-    public PassphraseProfile Clone() => new(Id, Name, Passphrase, HideDotPrefix);
+    public PassphraseProfile Clone() => new(Id, Name, Passphrase, EncodingStyle);
 
     /// <summary>
     /// Generates an unbiased 140-bit CSPRNG key in 32-char Crockford Base32
@@ -77,9 +158,80 @@ public sealed class PassphraseProfile : IEquatable<PassphraseProfile>
         Id == other.Id &&
         Name == other.Name &&
         Passphrase == other.Passphrase &&
-        HideDotPrefix == other.HideDotPrefix;
+        EncodingStyle == other.EncodingStyle;
 
     public override bool Equals(object? obj) => obj is PassphraseProfile other && Equals(other);
 
-    public override int GetHashCode() => HashCode.Combine(Id, Name, Passphrase, HideDotPrefix);
+    public override int GetHashCode() => HashCode.Combine(Id, Name, Passphrase, EncodingStyle);
+}
+
+public sealed class PassphraseProfileJsonConverter : JsonConverter<PassphraseProfile>
+{
+    public override PassphraseProfile Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new JsonException("Expected object for PassphraseProfile");
+        }
+
+        Guid id = Guid.NewGuid();
+        string name = "";
+        string passphrase = "";
+        string? rawStyle = null;
+        bool legacyHideDot = false;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                continue;
+            }
+
+            string prop = reader.GetString() ?? "";
+            if (!reader.Read()) break;
+
+            switch (prop)
+            {
+                case "id":
+                    if (reader.TokenType == JsonTokenType.String && Guid.TryParse(reader.GetString(), out Guid parsedId))
+                    {
+                        id = parsedId;
+                    }
+                    break;
+                case "name":
+                    name = reader.GetString() ?? "";
+                    break;
+                case "passphrase":
+                    passphrase = reader.GetString() ?? "";
+                    break;
+                case "encodingStyle":
+                    rawStyle = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    break;
+                case "hideDotPrefix":
+                    legacyHideDot = reader.TokenType == JsonTokenType.True;
+                    break;
+                default:
+                    reader.Skip();
+                    break;
+            }
+        }
+
+        EncodingStyle resolved = EncodingStyleExtensions.FromWireString(rawStyle, fallbackHideDot: legacyHideDot);
+        return new PassphraseProfile(id, name, passphrase, resolved);
+    }
+
+    public override void Write(Utf8JsonWriter writer, PassphraseProfile value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("id", value.Id);
+        writer.WriteString("name", value.Name);
+        writer.WriteString("passphrase", value.Passphrase);
+        writer.WriteString("encodingStyle", value.EncodingStyle.ToWireString());
+        writer.WriteBoolean("hideDotPrefix", value.HideDotPrefix);
+        writer.WriteEndObject();
+    }
 }

@@ -56,7 +56,7 @@ public enum HanziCodec {
 
     public static let vocabulary: [Character] = Array(frozenVocabularyString)
 
-    private static let charToIndex: [Character: UInt64] = {
+    public static let charToIndex: [Character: UInt64] = {
         Dictionary(uniqueKeysWithValues: vocabulary.enumerated().map { ($1, UInt64($0)) })
     }()
 

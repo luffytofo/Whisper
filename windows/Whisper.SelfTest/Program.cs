@@ -46,6 +46,15 @@ internal sealed class VectorEntry
 
     [JsonPropertyName("hanziNoDot")]
     public string HanziNoDot { get; set; } = "";
+
+    [JsonPropertyName("mojibake")]
+    public string Mojibake { get; set; } = "";
+
+    [JsonPropertyName("techToken")]
+    public string TechToken { get; set; } = "";
+
+    [JsonPropertyName("emoji")]
+    public string Emoji { get; set; } = "";
 }
 
 internal static class Program
@@ -129,7 +138,22 @@ internal static class Program
             }
             string specVocab = File.ReadAllText(Path.Combine(repoRoot, "spec", "vocabulary_4096.txt"), Encoding.UTF8).Trim();
             Require(specVocab == HanziCodec.FrozenVocabularyString, "HanziCodec.FrozenVocabularyString diverged from spec/vocabulary_4096.txt");
-            Console.WriteLine("  ✅ 4,096 vocabulary verified bit-for-bit against spec/vocabulary_4096.txt!");
+
+            Require(DisguiseCodec.MojibakeVocabulary.Length == 4096, $"Expected 4096 mojibake runes, got {DisguiseCodec.MojibakeVocabulary.Length}");
+            Require(DisguiseCodec.MojibakeVocabulary.Select(r => r.Value).Distinct().Count() == 4096, "Duplicate runes in Mojibake-4096 vocabulary");
+            string specMojibake = File.ReadAllText(Path.Combine(repoRoot, "spec", "mojibake_4096.txt"), Encoding.UTF8).Trim();
+            Require(specMojibake == DisguiseCodec.FrozenMojibake4096String, "DisguiseCodec.FrozenMojibake4096String diverged from spec/mojibake_4096.txt");
+            var hanziRuneSet = HanziCodec.Vocabulary.Select(r => r.Value).ToHashSet();
+            foreach (Rune r in DisguiseCodec.MojibakeVocabulary)
+            {
+                Require(!hanziRuneSet.Contains(r.Value), $"Mojibake vocab overlaps vocabulary_4096: {r}");
+            }
+
+            Require(DisguiseCodec.EmojiVocabulary.Length == 256, $"Expected 256 emoji runes, got {DisguiseCodec.EmojiVocabulary.Length}");
+            Require(DisguiseCodec.EmojiVocabulary.Select(r => r.Value).Distinct().Count() == 256, "Duplicate runes in Emoji-256 vocabulary");
+            string specEmoji = File.ReadAllText(Path.Combine(repoRoot, "spec", "emoji_256.txt"), Encoding.UTF8).Trim();
+            Require(specEmoji == DisguiseCodec.FrozenEmoji256String, "DisguiseCodec.FrozenEmoji256String diverged from spec/emoji_256.txt");
+            Console.WriteLine("  ✅ 4,096 Hanzi & 256 Emoji vocabularies verified bit-for-bit against spec/!");
         }
 
         // 4. CompactTextCodec & Raw DEFLATE round-trip
@@ -174,10 +198,43 @@ internal static class Program
             Require(engine.Decrypt(c3, highEntropyKey) == "不同意", "Decrypt '不同意' failed");
 
             string stealth = engine.Encrypt("今晚老地方见，别迟到！", highEntropyKey, hideDotPrefix: true);
-            Require(!stealth.StartsWith("·") && HanziCodec.Analyze(stealth).Kind == HanziDecodeAnalysisKind.ImplicitNoDotCandidate,
+            Require(!stealth.StartsWith("·") && DisguiseCodec.Analyze(stealth).Kind == DisguiseAnalysisKind.ImplicitCandidate,
                 "Stealth cipher should omit leading dot");
             Require(engine.Decrypt(stealth, highEntropyKey) == "今晚老地方见，别迟到！", "Stealth decryption failed");
-            Console.WriteLine("  ✅ 64 MiB Argon2id + ChaCha20-Poly1305 + stealth mode verified!");
+
+            // All 5 disguise styles compactness & round-trip checks
+            foreach (EncodingStyle style in EncodingStyleExtensions.AllStyles)
+            {
+                string disguised = engine.Encrypt("今晚老地方见，别迟到！", highEntropyKey, style);
+                Require(engine.Decrypt(disguised, highEntropyKey) == "今晚老地方见，别迟到！", $"Decrypt failed for style {style}");
+                SmartTransformResult smart = engine.SmartTransform(disguised, highEntropyKey, style);
+                Require(smart.Kind == SmartTransformKind.Decrypted && smart.Value == "今晚老地方见，别迟到！", $"SmartTransform failed for style {style}");
+            }
+
+            string minPlain = "在";
+            string mojMin = engine.Encrypt(minPlain, highEntropyKey, EncodingStyle.Mojibake);
+            int mojMinRunes = mojMin.EnumerateRunes().Count();
+            Require(mojMin.StartsWith("锘\uFFFD", StringComparison.Ordinal) && mojMin.Contains("锟斤拷", StringComparison.Ordinal) && mojMinRunes is >= 35 and <= 47,
+                $"Minimal mojibake rune count out of range: {mojMinRunes}");
+            Require(engine.Decrypt(mojMin[1..], highEntropyKey) == minPlain, "Forgiving mojibake decrypt without leading 锘 failed");
+            if (mojMin.EndsWith('\uFFFD'))
+            {
+                Require(engine.Decrypt(mojMin[..^1], highEntropyKey) == minPlain, "Forgiving mojibake decrypt without trailing U+FFFD failed");
+            }
+            string tkMin = engine.Encrypt(minPlain, highEntropyKey, EncodingStyle.TechToken);
+            Require(tkMin.StartsWith("tk_", StringComparison.Ordinal) && tkMin.Length == 53 && !tkMin.Contains('-'),
+                $"Minimal techToken length mismatch: {tkMin.Length}");
+            string emoMin = engine.Encrypt(minPlain, highEntropyKey, EncodingStyle.Emoji);
+            Require(emoMin.EnumerateRunes().Count() == 36, "Minimal emoji count mismatch");
+
+            // Legacy JSON migration (`hideDotPrefix` -> `EncodingStyle`)
+            const string legacyTrueJson = "{\"id\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"LegacyStealth\",\"passphrase\":\"abc\",\"hideDotPrefix\":true}";
+            var legacyTrue = JsonSerializer.Deserialize<PassphraseProfile>(legacyTrueJson)!;
+            Require(legacyTrue.EncodingStyle == EncodingStyle.HanziStealth && legacyTrue.HideDotPrefix, "Legacy hideDotPrefix=true migration failed");
+            const string legacyFalseJson = "{\"id\":\"22222222-2222-2222-2222-222222222222\",\"name\":\"LegacyDot\",\"passphrase\":\"abc\",\"hideDotPrefix\":false}";
+            var legacyFalse = JsonSerializer.Deserialize<PassphraseProfile>(legacyFalseJson)!;
+            Require(legacyFalse.EncodingStyle == EncodingStyle.HanziDot && !legacyFalse.HideDotPrefix, "Legacy hideDotPrefix=false migration failed");
+            Console.WriteLine("  ✅ 64 MiB Argon2id + ChaCha20-Poly1305 + 5 disguise styles verified!");
         }
 
         // 6. WeChat @mention preservation & email encryption
@@ -202,6 +259,13 @@ internal static class Program
             string encEmail = engine.Encrypt(msgEmail, secretKey, hideDotPrefix: false);
             Require(!encEmail.Contains("company.com") && !encEmail.Contains('@'), "Email address leaked unencrypted!");
             Require(engine.Decrypt(encEmail, secretKey) == msgEmail, "Email plaintext decrypt mismatch");
+
+            foreach (EncodingStyle style in EncodingStyleExtensions.AllStyles)
+            {
+                string styledAt = engine.Encrypt(msg1, secretKey, style);
+                Require(styledAt.StartsWith("@张三\u2005", StringComparison.Ordinal), $"Missing @mention prefix for style {style}");
+                Require(engine.Decrypt(styledAt, secretKey) == "今晚 21:00 老地方见，别迟到！", $"@mention decrypt failed for style {style}");
+            }
             Console.WriteLine($"  ✅ 无 · 隐蔽模式 + @提及加密后：{encStealth}");
         }
 
@@ -230,6 +294,44 @@ internal static class Program
             try { _ = engine.Decrypt(tampered, "correct-passphrase-123"); }
             catch (WhisperCryptoException) { tamperFailed = true; }
             Require(tamperFailed, "Tampered ciphertext must fail Poly1305 authentication");
+
+            foreach (EncodingStyle style in new[] { EncodingStyle.Mojibake, EncodingStyle.TechToken, EncodingStyle.Emoji })
+            {
+                string cStyle = engine.Encrypt("跨样式防篡改测试", "correct-passphrase-123", style);
+                bool badKey = false;
+                try { _ = engine.Decrypt(cStyle, "wrong-pass"); }
+                catch (WhisperCryptoException) { badKey = true; }
+                Require(badKey, $"Wrong passphrase should fail for {style}");
+
+                bool badTrunc = false;
+                try { _ = engine.Decrypt(cStyle[..^4], "correct-passphrase-123"); }
+                catch (WhisperCryptoException) { badTrunc = true; }
+                Require(badTrunc, $"Truncated cipher should fail for {style}");
+
+                var styleRunes = cStyle.EnumerateRunes().ToList();
+                int idx = styleRunes.Count / 2;
+                if (style == EncodingStyle.TechToken)
+                {
+                    styleRunes[idx] = new Rune(styleRunes[idx].Value == 'A' ? 'B' : 'A');
+                }
+                else if (style == EncodingStyle.Emoji)
+                {
+                    Rune e0 = DisguiseCodec.EmojiVocabulary[0];
+                    Rune e1 = DisguiseCodec.EmojiVocabulary[1];
+                    styleRunes[idx] = styleRunes[idx].Value == e0.Value ? e1 : e0;
+                }
+                else
+                {
+                    int hIdx = styleRunes.FindIndex(r => DisguiseCodec.TryGetMojibakeSymbol(r, out _));
+                    Rune m0 = DisguiseCodec.MojibakeVocabulary[0];
+                    Rune m1 = DisguiseCodec.MojibakeVocabulary[1];
+                    styleRunes[hIdx] = styleRunes[hIdx].Value == m0.Value ? m1 : m0;
+                }
+                bool badTamper = false;
+                try { _ = engine.Decrypt(string.Concat(styleRunes.Select(r => r.ToString())), "correct-passphrase-123"); }
+                catch (WhisperCryptoException) { badTamper = true; }
+                Require(badTamper, $"Tampered {style} ciphertext must fail Poly1305");
+            }
             Console.WriteLine("  ✅ Poly1305 tamper, truncation & wrong-key rejection verified!");
         }
 
@@ -247,10 +349,10 @@ internal static class Program
                 string trimmedPlain = sb.ToString().Trim();
                 if (string.IsNullOrWhiteSpace(trimmedPlain)) trimmedPlain = "非空测试";
 
-                bool hideDot = (i % 2 == 1);
-                string enc = engine.Encrypt(trimmedPlain, fuzzPass, hideDotPrefix: hideDot);
+                EncodingStyle fuzzStyle = EncodingStyleExtensions.AllStyles[i % EncodingStyleExtensions.AllStyles.Length];
+                string enc = engine.Encrypt(trimmedPlain, fuzzPass, fuzzStyle);
                 string dec = engine.Decrypt(enc, fuzzPass);
-                Require(dec == trimmedPlain, $"Fuzz round-trip mismatch at iteration {i} (hideDot={hideDot}): expected [{trimmedPlain}], got [{dec}], enc=[{enc}]");
+                Require(dec == trimmedPlain, $"Fuzz round-trip mismatch at iteration {i} (style={fuzzStyle}): expected [{trimmedPlain}], got [{dec}], enc=[{enc}]");
             }
             Console.WriteLine("  ✅ 150 fuzz payloads passed!");
         }
@@ -283,23 +385,35 @@ internal static class Program
                         FromHex(v.PaddingHex));
                     Require(ToHex(detStream.CiphertextAndTag) == v.CiphertextAndTagHex,
                         $"Vector {v.Name} deterministic ciphertextAndTagHex mismatch");
-                    Require(HanziCodec.Encode(detStream, includePrefix: true) == v.HanziWithDot,
+                    Require(DisguiseCodec.Encode(detStream, EncodingStyle.HanziDot) == v.HanziWithDot,
                         $"Vector {v.Name} hanziWithDot mismatch");
-                    Require(HanziCodec.Encode(detStream, includePrefix: false) == v.HanziNoDot,
+                    Require(DisguiseCodec.Encode(detStream, EncodingStyle.HanziStealth) == v.HanziNoDot,
                         $"Vector {v.Name} hanziNoDot mismatch");
+                    Require(DisguiseCodec.Encode(detStream, EncodingStyle.Mojibake) == v.Mojibake,
+                        $"Vector {v.Name} mojibake mismatch");
+                    Require(DisguiseCodec.Encode(detStream, EncodingStyle.TechToken) == v.TechToken,
+                        $"Vector {v.Name} techToken mismatch");
+                    Require(DisguiseCodec.Encode(detStream, EncodingStyle.Emoji) == v.Emoji,
+                        $"Vector {v.Name} emoji mismatch");
                 }
 
-                // Cross-platform decryption of macOS-generated ciphertexts (including Raw DEFLATE vector #2!)
+                // Cross-platform decryption of macOS-generated ciphertexts across all 5 styles
                 Require(engine.Decrypt(v.HanziWithDot, v.Passphrase) == v.Plaintext,
                     $"Vector {v.Name} Decrypt(hanziWithDot) mismatch");
                 Require(engine.Decrypt(v.HanziNoDot, v.Passphrase) == v.Plaintext,
                     $"Vector {v.Name} Decrypt(hanziNoDot) mismatch");
+                Require(engine.Decrypt(v.Mojibake, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(mojibake) mismatch");
+                Require(engine.Decrypt(v.TechToken, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(techToken) mismatch");
+                Require(engine.Decrypt(v.Emoji, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(emoji) mismatch");
             }
             Console.WriteLine("  ✅ spec/test_vectors.json verified bit-for-bit (macOS ↔ Windows compatible)!");
 
             // Multi-profile auto-decryption test
             var p1 = PassphraseProfile.MakeDefault();
-            var p2 = new PassphraseProfile(Guid.NewGuid(), "丹", "wsp-2345678-ABCDEFG-HJKLMNP-QRSTUV2", hideDotPrefix: true);
+            var p2 = new PassphraseProfile(Guid.NewGuid(), "丹", "wsp-2345678-ABCDEFG-HJKLMNP-QRSTUV2", EncodingStyle.Emoji);
             string cipherP2 = engine.Encrypt("今晚老地方见，别迟到！", p2);
             MultiProfileAnalysis multi = engine.AnalyzeForMultiProfile(cipherP2, new[] { p1, p2 }, preferredProfileId: p1.Id);
             Require(multi.Kind == MultiProfileAnalysisKind.Decrypted && multi.Match?.Profile.Id == p2.Id && multi.Match?.Plaintext == "今晚老地方见，别迟到！",
@@ -313,7 +427,7 @@ internal static class Program
                 {
                     DeviceVaultStore.SaveProfiles(new[] { p1, p2 });
                     List<PassphraseProfile>? loaded = DeviceVaultStore.LoadProfiles();
-                    Require(loaded is not null && loaded.Count == 2 && loaded[1].Passphrase == p2.Passphrase && loaded[1].HideDotPrefix,
+                    Require(loaded is not null && loaded.Count == 2 && loaded[1].Passphrase == p2.Passphrase && loaded[1].EncodingStyle == EncodingStyle.Emoji,
                         "DeviceVaultStore DPAPI save/load mismatch");
 
                     // Tamper last byte and assert authentication failure returns null
