@@ -30,6 +30,7 @@ public final class WhisperEngine: @unchecked Sendable {
     public init() {}
 
     public func prewarm(profiles: [PassphraseProfile]) {
+        SpokenStegoCodec.prewarm()
         let passes = Array(Set(profiles.map { $0.passphrase.isEmpty ? SaltedCrypto.defaultPassphrase : $0.passphrase }))
         crypto.prewarmPassphrases(passes)
     }
@@ -75,6 +76,15 @@ public final class WhisperEngine: @unchecked Sendable {
                 let (leadWS, core, trailWS) = Self.splitOuterWhitespace(raw)
                 if core.isEmpty {
                     out += raw
+                } else if style.isSpokenStyle {
+                    let spoken = try SpokenStegoCodec.encryptSpoken(
+                        plaintext: core,
+                        passphrase: passphrase,
+                        style: style,
+                        crypto: crypto
+                    )
+                    out += leadWS + spoken + trailWS
+                    encryptedChunkCount += 1
                 } else {
                     let stream = try crypto.encryptToBitStream(plaintext: core, passphrase: passphrase)
                     out += leadWS + DisguiseCodec.encode(stream: stream, style: style) + trailWS
@@ -114,6 +124,10 @@ public final class WhisperEngine: @unchecked Sendable {
                     case .explicitInvalid:
                         throw WhisperCryptoError.truncatedData
                     case .notCiphertext:
+                        let cands = SpokenStegoCodec.extractCandidatePackets(core)
+                        for cand in cands {
+                            _ = try SpokenStegoCodec.decryptPacket(cand, passphrase: passphrase, crypto: crypto)
+                        }
                         break
                     }
                 }
@@ -238,14 +252,24 @@ public final class WhisperEngine: @unchecked Sendable {
                         firstMatchedProfile = firstMatchedProfile ?? profile
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
+                    } else if let spokenHit = tryDecryptSpokenMulti(core, orderedProfiles: orderedProfiles) {
+                        firstMatchedProfile = firstMatchedProfile ?? spokenHit.profile
+                        decryptedCount += 1
+                        evaluated.append(.decrypted(leadWS: leadWS, plaintext: spokenHit.plaintext, trailWS: trailWS))
                     } else {
                         plaintextCount += 1
                         evaluated.append(.plaintext(leadWS: leadWS, core: core, trailWS: trailWS))
                     }
 
                 case .notCiphertext:
-                    plaintextCount += 1
-                    evaluated.append(.plaintext(leadWS: leadWS, core: core, trailWS: trailWS))
+                    if let spokenHit = tryDecryptSpokenMulti(core, orderedProfiles: orderedProfiles) {
+                        firstMatchedProfile = firstMatchedProfile ?? spokenHit.profile
+                        decryptedCount += 1
+                        evaluated.append(.decrypted(leadWS: leadWS, plaintext: spokenHit.plaintext, trailWS: trailWS))
+                    } else {
+                        plaintextCount += 1
+                        evaluated.append(.plaintext(leadWS: leadWS, core: core, trailWS: trailWS))
+                    }
                 }
             }
         }
@@ -330,14 +354,22 @@ public final class WhisperEngine: @unchecked Sendable {
                     if let plain = try? crypto.decryptFromBitStream(stream, passphrase: passphrase) {
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
+                    } else if let plain = tryDecryptSpokenSingle(core, passphrase: passphrase, preferredStyle: style) {
+                        decryptedCount += 1
+                        evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
                     } else {
                         plaintextCount += 1
                         evaluated.append(.plaintext(leadWS: leadWS, core: core, trailWS: trailWS))
                     }
 
                 case .notCiphertext:
-                    plaintextCount += 1
-                    evaluated.append(.plaintext(leadWS: leadWS, core: core, trailWS: trailWS))
+                    if let plain = tryDecryptSpokenSingle(core, passphrase: passphrase, preferredStyle: style) {
+                        decryptedCount += 1
+                        evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
+                    } else {
+                        plaintextCount += 1
+                        evaluated.append(.plaintext(leadWS: leadWS, core: core, trailWS: trailWS))
+                    }
                 }
             }
         }
@@ -369,8 +401,18 @@ public final class WhisperEngine: @unchecked Sendable {
                 case .whitespace(let ws):
                     out += ws
                 case .plaintext(let leadWS, let core, let trailWS):
-                    let stream = try crypto.encryptToBitStream(plaintext: core, passphrase: passphrase)
-                    out += leadWS + DisguiseCodec.encode(stream: stream, style: style) + trailWS
+                    if style.isSpokenStyle {
+                        let spoken = try SpokenStegoCodec.encryptSpoken(
+                            plaintext: core,
+                            passphrase: passphrase,
+                            style: style,
+                            crypto: crypto
+                        )
+                        out += leadWS + spoken + trailWS
+                    } else {
+                        let stream = try crypto.encryptToBitStream(plaintext: core, passphrase: passphrase)
+                        out += leadWS + DisguiseCodec.encode(stream: stream, style: style) + trailWS
+                    }
                 case .decrypted:
                     break
                 }
@@ -419,6 +461,37 @@ public final class WhisperEngine: @unchecked Sendable {
             }
         }
         return result
+    }
+
+    private func tryDecryptSpokenMulti(
+        _ core: String,
+        orderedProfiles: [PassphraseProfile]
+    ) -> MatchedDecryption? {
+        let prefPersona = orderedProfiles.first?.encodingStyle.personaTokenId ?? 0
+        let candidates = SpokenStegoCodec.extractCandidatePackets(core, preferredPersona: prefPersona)
+        guard !candidates.isEmpty else { return nil }
+        for cand in candidates {
+            for profile in orderedProfiles {
+                if let plain = try? SpokenStegoCodec.decryptPacket(cand, passphrase: profile.passphrase, crypto: crypto) {
+                    return MatchedDecryption(plaintext: plain, profile: profile)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func tryDecryptSpokenSingle(
+        _ core: String,
+        passphrase: String,
+        preferredStyle: EncodingStyle
+    ) -> String? {
+        let candidates = SpokenStegoCodec.extractCandidatePackets(core, preferredPersona: preferredStyle.personaTokenId)
+        for cand in candidates {
+            if let plain = try? SpokenStegoCodec.decryptPacket(cand, passphrase: passphrase, crypto: crypto) {
+                return plain
+            }
+        }
+        return nil
     }
 
     private static func splitOuterWhitespace(_ s: String) -> (lead: String, core: String, trail: String) {

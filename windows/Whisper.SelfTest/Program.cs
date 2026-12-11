@@ -55,6 +55,21 @@ internal sealed class VectorEntry
 
     [JsonPropertyName("emoji")]
     public string Emoji { get; set; } = "";
+
+    [JsonPropertyName("spokenSalt16Hex")]
+    public string SpokenSalt16Hex { get; set; } = "";
+
+    [JsonPropertyName("spokenTailSeedHex")]
+    public string SpokenTailSeedHex { get; set; } = "";
+
+    [JsonPropertyName("spokenLife")]
+    public string SpokenLife { get; set; } = "";
+
+    [JsonPropertyName("spokenTech")]
+    public string SpokenTech { get; set; } = "";
+
+    [JsonPropertyName("spokenBro")]
+    public string SpokenBro { get; set; } = "";
 }
 
 internal static class Program
@@ -397,7 +412,7 @@ internal static class Program
                         $"Vector {v.Name} emoji mismatch");
                 }
 
-                // Cross-platform decryption of macOS-generated ciphertexts across all 5 styles
+                // Cross-platform decryption of macOS-generated ciphertexts across all 8 styles
                 Require(engine.Decrypt(v.HanziWithDot, v.Passphrase) == v.Plaintext,
                     $"Vector {v.Name} Decrypt(hanziWithDot) mismatch");
                 Require(engine.Decrypt(v.HanziNoDot, v.Passphrase) == v.Plaintext,
@@ -408,16 +423,53 @@ internal static class Program
                     $"Vector {v.Name} Decrypt(techToken) mismatch");
                 Require(engine.Decrypt(v.Emoji, v.Passphrase) == v.Plaintext,
                     $"Vector {v.Name} Decrypt(emoji) mismatch");
+
+                Require(SpokenStegoCodec.IsModelAvailable, "SpokenStegoCodec model whisper_talk_v1.bin must be available");
+                byte[] spokenSaltBytes = FromHex(v.SpokenSalt16Hex);
+                ushort spokenSalt16 = (ushort)((spokenSaltBytes[0] << 8) | spokenSaltBytes[1]);
+                byte[] spokenTailSeed = FromHex(v.SpokenTailSeedHex);
+
+                string detLife = SpokenStegoCodec.EncryptSpokenDeterministic(
+                    v.Plaintext, v.Passphrase, EncodingStyle.SpokenLife, spokenSalt16, spokenTailSeed, crypto);
+                string detTech = SpokenStegoCodec.EncryptSpokenDeterministic(
+                    v.Plaintext, v.Passphrase, EncodingStyle.SpokenTech, spokenSalt16, spokenTailSeed, crypto);
+                string detBro = SpokenStegoCodec.EncryptSpokenDeterministic(
+                    v.Plaintext, v.Passphrase, EncodingStyle.SpokenBro, spokenSalt16, spokenTailSeed, crypto);
+
+                Require(detLife == v.SpokenLife,
+                    $"Vector {v.Name} deterministic spokenLife mismatch:\n  C#:  [{detLife}]\n  Mac: [{v.SpokenLife}]");
+                Require(detTech == v.SpokenTech,
+                    $"Vector {v.Name} deterministic spokenTech mismatch:\n  C#:  [{detTech}]\n  Mac: [{v.SpokenTech}]");
+                Require(detBro == v.SpokenBro,
+                    $"Vector {v.Name} deterministic spokenBro mismatch:\n  C#:  [{detBro}]\n  Mac: [{v.SpokenBro}]");
+
+                Require(engine.Decrypt(v.SpokenLife, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(spokenLife) mismatch");
+                Require(engine.Decrypt(v.SpokenTech, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(spokenTech) mismatch");
+                Require(engine.Decrypt(v.SpokenBro, v.Passphrase) == v.Plaintext,
+                    $"Vector {v.Name} Decrypt(spokenBro) mismatch");
             }
             Console.WriteLine("  ✅ spec/test_vectors.json verified bit-for-bit (macOS ↔ Windows compatible)!");
 
-            // Multi-profile auto-decryption test
+            // Multi-profile auto-decryption test (including Spoken styles & ordinary plaintext safety)
             var p1 = PassphraseProfile.MakeDefault();
             var p2 = new PassphraseProfile(Guid.NewGuid(), "丹", "wsp-2345678-ABCDEFG-HJKLMNP-QRSTUV2", EncodingStyle.Emoji);
+            var p3 = new PassphraseProfile(Guid.NewGuid(), "老张运维", "wsp-TECH234-56789AB-CDEFGHJ-KLMNPQR", EncodingStyle.SpokenTech);
             string cipherP2 = engine.Encrypt("今晚老地方见，别迟到！", p2);
-            MultiProfileAnalysis multi = engine.AnalyzeForMultiProfile(cipherP2, new[] { p1, p2 }, preferredProfileId: p1.Id);
+            MultiProfileAnalysis multi = engine.AnalyzeForMultiProfile(cipherP2, new[] { p1, p2, p3 }, preferredProfileId: p1.Id);
             Require(multi.Kind == MultiProfileAnalysisKind.Decrypted && multi.Match?.Profile.Id == p2.Id && multi.Match?.Plaintext == "今晚老地方见，别迟到！",
                 "Multi-profile auto-decryption mismatch");
+
+            string cipherP3 = engine.Encrypt("@老张\u2005今晚十点1806见，别带工作手机", p3);
+            MultiProfileAnalysis multi3 = engine.AnalyzeForMultiProfile(cipherP3, new[] { p1, p2, p3 }, preferredProfileId: p1.Id);
+            Require(multi3.Kind == MultiProfileAnalysisKind.Decrypted && multi3.Match?.Profile.Id == p3.Id && multi3.Match?.Plaintext == "今晚十点1806见，别带工作手机",
+                "Multi-profile SpokenTech auto-decryption mismatch");
+
+            string casualHuman = "刚下楼拿了个外卖 今天外头风还挺大的";
+            MultiProfileAnalysis multiHuman = engine.AnalyzeForMultiProfile(casualHuman, new[] { p1, p2, p3 }, preferredProfileId: p3.Id);
+            Require(multiHuman.Kind == MultiProfileAnalysisKind.NeedsEncryption,
+                "Ordinary non-stego human remark must return NeedsEncryption");
 
             if (OperatingSystem.IsWindows())
             {
@@ -445,7 +497,7 @@ internal static class Program
             }
         }
 
-        Console.WriteLine("\n🎉 All 9 Windows Whisper v1 self-tests passed!");
+        Console.WriteLine("\n🎉 All 9 Windows Whisper v2 (ChaCha20-Poly1305 + ChaCha20-SIV + Neural Spoken Stego) self-tests passed!");
         return 0;
     }
 }

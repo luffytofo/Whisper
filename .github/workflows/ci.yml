@@ -24,8 +24,8 @@ jobs:
           sw_vers
           swift --version
 
-      - name: Run WhisperSelfTest (RFC 9106 Argon2id & Protocol v1)
-        run: swift run --package-path macos --disable-sandbox WhisperSelfTest
+      - name: Run WhisperSelfTest (RFC 9106 Argon2id & Protocol v1/v2)
+        run: swift run -c release --package-path macos --disable-sandbox WhisperSelfTest
 
       - name: Build Universal App & DMG (arm64 + x86_64)
         run: |

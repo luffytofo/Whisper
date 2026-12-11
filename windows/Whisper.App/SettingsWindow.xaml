@@ -582,7 +582,7 @@
                             <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
                                 <TextBlock Text="密文编码风格" FontSize="12" FontWeight="SemiBold" Foreground="#A5B0C7" />
                                 <TextBlock x:Name="EncodingStyleHintText"
-                                           Text="带「·」端正汉字（最短 26 字）· 自动识别"
+                                           Text="带「·」汉字 · 自动识别"
                                            FontSize="10.5"
                                            Foreground="#7D87A0"
                                            Margin="0,2,0,0" />
@@ -637,7 +637,8 @@
 
                 <DockPanel Grid.Row="2" Margin="0,9" LastChildFill="False">
                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
-                        <Button Style="{StaticResource PrimaryButton}"
+                        <Button x:Name="PlaygroundEncryptBtn"
+                                Style="{StaticResource PrimaryButton}"
                                 Content="✨ 转换加密"
                                 Click="OnPlaygroundEncryptClick" />
                         <Button x:Name="PlaygroundSmartBtn"
@@ -684,12 +685,12 @@
         <!-- Footer -->
         <DockPanel Grid.Row="3" Margin="2,10,2,0" LastChildFill="False">
             <TextBlock DockPanel.Dock="Left"
-                       Text="🔒 ChaCha20-Poly1305 · Argon2id (64 MiB) · 纯本地离线 DPAPI 加密"
+                       Text="🔒 ChaCha20-Poly1305 / SIV · Argon2id (64 MiB) · 纯本地离线 DPAPI 加密"
                        FontSize="10.5"
                        Foreground="#6E7891" />
             <TextBlock x:Name="FooterVersionText"
                        DockPanel.Dock="Right"
-                       Text="v1.4.0"
+                       Text="v2.0.0"
                        FontSize="10.5"
                        Foreground="#6E7891" />
         </DockPanel>

@@ -18,8 +18,14 @@ let package = Package(
             publicHeadersPath: "include"
         ),
         .target(
+            name: "CTinyLM",
+            dependencies: [],
+            path: "Sources/CTinyLM",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "WhisperCore",
-            dependencies: ["CArgon2"],
+            dependencies: ["CArgon2", "CTinyLM"],
             path: "Sources/WhisperCore"
         ),
         .executableTarget(

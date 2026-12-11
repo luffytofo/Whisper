@@ -10,6 +10,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private let engine = WhisperEngine()
     private let settings = AppSettings.shared
     private let prewarmQueue = DispatchQueue(label: "com.whisper.macos.argon2-prewarm", qos: .utility)
+    private let cryptoWorkQueue = DispatchQueue(label: "com.whisper.macos.crypto-work", qos: .userInitiated)
     private var prewarmDebounceItem: DispatchWorkItem?
 
     private var settingsWindow: NSWindow?
@@ -257,69 +258,112 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 return
             }
 
-            let analysis = self.engine.analyzeForMultiProfile(
-                capture.text,
-                profiles: self.settings.profiles,
-                preferredProfileID: self.settings.selectedProfileID
-            )
+            let profilesSnapshot = self.settings.profiles
+            let selectedIDSnapshot = self.settings.selectedProfileID
+            let engine = self.engine
 
-            switch analysis {
-            case .decrypted(let match):
-                SystemTextBridge.restorePasteboard(capture.savedPasteboard)
-                let badgeName = (self.settings.profiles.count > 1) ? match.profile.name : nil
-                self.floatingPanel.showDecrypted(
-                    match.plaintext,
-                    matchedProfileName: badgeName,
-                    above: capture.anchorRect
+            // Show non-intrusive breathing HUD pill only if analysis exceeds 60ms (zero flicker on fast hits)
+            var analyzeHudShown = false
+            let analyzeHudTimer = DispatchWorkItem { [weak self] in
+                guard let self = self, self.isProcessingHotKey else { return }
+                analyzeHudShown = true
+                self.floatingPanel.showProcessing("正在识别密文…", near: capture.anchorRect)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: analyzeHudTimer)
+
+            self.cryptoWorkQueue.async { [weak self] in
+                let analysis = engine.analyzeForMultiProfile(
+                    capture.text,
+                    profiles: profilesSnapshot,
+                    preferredProfileID: selectedIDSnapshot
                 )
-                self.isProcessingHotKey = false
 
-            case .error(let message):
-                SystemTextBridge.restorePasteboard(capture.savedPasteboard)
-                self.floatingPanel.showWarning(message, near: capture.anchorRect)
-                self.isProcessingHotKey = false
-
-            case .needsEncryption(let plaintext):
-                let performEncrypt: (PassphraseProfile) -> Void = { [weak self] chosenProfile in
+                DispatchQueue.main.async {
                     guard let self = self else { return }
-                    self.settings.selectProfile(chosenProfile.id)
-                    do {
-                        let disguised = try self.engine.encrypt(plaintext, using: chosenProfile)
-                        self.isProcessingHotKey = true
-                        SystemTextBridge.replaceSelection(
-                            with: disguised,
-                            existingSnapshot: capture.savedPasteboard
-                        ) { [weak self] in
-                            guard let self = self else { return }
-                            let toastName = (self.settings.profiles.count > 1) ? chosenProfile.name : nil
-                            self.floatingPanel.showEncryptedToast(
-                                profileName: toastName,
-                                near: capture.anchorRect
-                            )
-                            self.isProcessingHotKey = false
-                        }
-                    } catch {
-                        SystemTextBridge.restorePasteboard(capture.savedPasteboard)
-                        self.floatingPanel.showWarning("加密失败：\(error.localizedDescription)", near: capture.anchorRect)
-                        self.isProcessingHotKey = false
-                    }
-                }
+                    analyzeHudTimer.cancel()
 
-                if self.settings.profiles.count <= 1 {
-                    performEncrypt(self.settings.selectedProfile)
-                } else {
-                    self.isProcessingHotKey = false
-                    self.floatingPanel.showProfilePicker(
-                        profiles: self.settings.profiles,
-                        initialSelectedID: self.settings.selectedProfileID,
-                        above: capture.anchorRect,
-                        onSelect: { chosenProfile in
-                            performEncrypt(chosenProfile)
-                        },
-                        onCancel: {
-                            SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                    switch analysis {
+                    case .decrypted(let match):
+                        SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                        let badgeName = (profilesSnapshot.count > 1) ? match.profile.name : nil
+                        self.floatingPanel.showDecrypted(
+                            match.plaintext,
+                            matchedProfileName: badgeName,
+                            above: capture.anchorRect
+                        )
+                        self.isProcessingHotKey = false
+
+                    case .error(let message):
+                        SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                        self.floatingPanel.showWarning(message, near: capture.anchorRect)
+                        self.isProcessingHotKey = false
+
+                    case .needsEncryption(let plaintext):
+                        if analyzeHudShown {
+                            self.floatingPanel.dismiss()
                         }
-                    )
+                        let performEncrypt: (PassphraseProfile) -> Void = { [weak self] chosenProfile in
+                            guard let self = self else { return }
+                            self.settings.selectProfile(chosenProfile.id)
+                            self.isProcessingHotKey = true
+
+                            let progressLabel = chosenProfile.encodingStyle.isSpokenStyle
+                                ? "正在生成自然口语…"
+                                : "正在加密转换…"
+                            let encryptHudTimer = DispatchWorkItem { [weak self] in
+                                guard let self = self, self.isProcessingHotKey else { return }
+                                self.floatingPanel.showProcessing(progressLabel, near: capture.anchorRect)
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: encryptHudTimer)
+
+                            self.cryptoWorkQueue.async { [weak self] in
+                                do {
+                                    let disguised = try engine.encrypt(plaintext, using: chosenProfile)
+                                    DispatchQueue.main.async {
+                                        guard let self = self else { return }
+                                        encryptHudTimer.cancel()
+                                        SystemTextBridge.replaceSelection(
+                                            with: disguised,
+                                            existingSnapshot: capture.savedPasteboard
+                                        ) { [weak self] in
+                                            guard let self = self else { return }
+                                            let toastName = (self.settings.profiles.count > 1) ? chosenProfile.name : nil
+                                            self.floatingPanel.showEncryptedToast(
+                                                profileName: toastName,
+                                                near: capture.anchorRect
+                                            )
+                                            self.isProcessingHotKey = false
+                                        }
+                                    }
+                                } catch {
+                                    DispatchQueue.main.async {
+                                        guard let self = self else { return }
+                                        encryptHudTimer.cancel()
+                                        SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                                        self.floatingPanel.showWarning("加密失败：\(error.localizedDescription)", near: capture.anchorRect)
+                                        self.isProcessingHotKey = false
+                                    }
+                                }
+                            }
+                        }
+
+                        if profilesSnapshot.count <= 1 {
+                            performEncrypt(self.settings.selectedProfile)
+                        } else {
+                            self.isProcessingHotKey = false
+                            self.floatingPanel.showProfilePicker(
+                                profiles: profilesSnapshot,
+                                initialSelectedID: selectedIDSnapshot,
+                                above: capture.anchorRect,
+                                onSelect: { chosenProfile in
+                                    performEncrypt(chosenProfile)
+                                },
+                                onCancel: {
+                                    SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

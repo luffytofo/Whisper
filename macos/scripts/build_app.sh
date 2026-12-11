@@ -6,7 +6,8 @@ REPO_ROOT="$(cd "${MACOS_DIR}/.." && pwd)"
 APP_NAME="Whisper"
 APP_BUNDLE="${REPO_ROOT}/dist/${APP_NAME}.app"
 ICON_PATH="${MACOS_DIR}/Resources/AppIcon.icns"
-APP_VERSION="${APP_VERSION:-1.4.0}"
+APP_VERSION="${APP_VERSION:-2.0.0}"
+MODEL_BIN_PATH="${REPO_ROOT}/spec/whisper_talk_v1.bin"
 
 if [[ ! -f "${ICON_PATH}" ]]; then
     echo "🎨 Generating AppIcon.icns..."
@@ -14,8 +15,8 @@ if [[ ! -f "${ICON_PATH}" ]]; then
 fi
 
 if [[ "${SKIP_TESTS:-0}" != "1" ]]; then
-    echo "🧪 Running core self-tests..."
-    swift run --package-path "${MACOS_DIR}" --disable-sandbox WhisperSelfTest
+    echo "🧪 Running core self-tests (-c release)..."
+    swift run -c release --package-path "${MACOS_DIR}" --disable-sandbox WhisperSelfTest
 fi
 
 echo "📦 Packaging ${APP_BUNDLE} (v${APP_VERSION})..."
@@ -39,6 +40,12 @@ fi
 
 chmod +x "${APP_BUNDLE}/Contents/MacOS/Whisper"
 cp "${ICON_PATH}" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+if [[ -f "${MODEL_BIN_PATH}" ]]; then
+    cp "${MODEL_BIN_PATH}" "${APP_BUNDLE}/Contents/Resources/whisper_talk_v1.bin"
+else
+    echo "❌ Missing required neural spoken model: ${MODEL_BIN_PATH}" >&2
+    exit 1
+fi
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -64,7 +71,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << EOF
     <key>CFBundleShortVersionString</key>
     <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>

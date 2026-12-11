@@ -5,14 +5,38 @@ import Security
 /// All styles wrap the exact same `Argon2id + HKDF-SHA256 + ChaCha20-Poly1305` payload
 /// and are automatically recognized by the receiver regardless of sender style.
 public enum EncodingStyle: String, Codable, CaseIterable, Equatable, Sendable {
+    case spokenLife = "spoken_life"
+    case spokenTech = "spoken_tech"
+    case spokenBro = "spoken_bro"
     case hanziDot = "hanzi_dot"
     case hanziStealth = "hanzi_stealth"
     case mojibake = "mojibake"
     case techToken = "tech_token"
     case emoji = "emoji"
 
+    public var isSpokenStyle: Bool {
+        switch self {
+        case .spokenLife, .spokenTech, .spokenBro:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var personaTokenId: Int32 {
+        switch self {
+        case .spokenLife: return 4
+        case .spokenTech: return 5
+        case .spokenBro:  return 6
+        default:          return 0
+        }
+    }
+
     public var displayName: String {
         switch self {
+        case .spokenLife: return "自然口语 · 日常亲友"
+        case .spokenTech: return "自然口语 · 职场技术"
+        case .spokenBro: return "自然口语 · 兄弟闲聊"
         case .hanziDot: return "纯汉字 · 经典标记"
         case .hanziStealth: return "纯汉字 · 极简无前缀"
         case .mojibake: return "乱码风格 · U+FFFD"
@@ -23,6 +47,9 @@ public enum EncodingStyle: String, Codable, CaseIterable, Equatable, Sendable {
 
     public var shortBadge: String {
         switch self {
+        case .spokenLife: return "口语·日常"
+        case .spokenTech: return "口语·职场"
+        case .spokenBro: return "口语·闲聊"
         case .hanziDot: return "·汉字"
         case .hanziStealth: return "无·"
         case .mojibake: return "乱码"
@@ -33,11 +60,14 @@ public enum EncodingStyle: String, Codable, CaseIterable, Equatable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .hanziDot: return "带「·」端正汉字（最短 26 字）· 自动识别"
-        case .hanziStealth: return "无「·」极简纯汉字（最短 25 字）· 自动识别"
-        case .mojibake: return "GBK 错码风格（锘 / 锟斤拷 / \u{FFFD}）· 自动识别"
-        case .techToken: return "类接口参数 tk_…（双击全选）· 自动识别"
-        case .emoji: return "256 日常 Emoji 编码（最短 36 个）· 自动识别"
+        case .spokenLife: return "日常生活口语 · 自动识别"
+        case .spokenTech: return "办公技术口语 · 自动识别"
+        case .spokenBro: return "朋友闲聊口语 · 自动识别"
+        case .hanziDot: return "带「·」汉字 · 自动识别"
+        case .hanziStealth: return "无「·」纯汉字 · 自动识别"
+        case .mojibake: return "GBK 错码风格 · 自动识别"
+        case .techToken: return "tk_ 参数串 · 双击全选"
+        case .emoji: return "日常 Emoji 串 · 自动识别"
         }
     }
 }

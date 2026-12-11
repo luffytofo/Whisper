@@ -178,6 +178,10 @@ public enum DisguiseCodec {
                 scalars.append(emojiVocabulary[Int(b)])
             }
             return String(scalars)
+
+        case .spokenLife, .spokenTech, .spokenBro:
+            // Spoken styles use SpokenStegoCodec (ChaCha20-SIV + TinyChatLM); fallback to hanziStealth if called on v1 stream.
+            return HanziCodec.encode(stream: stream, includePrefix: false)
         }
     }
 

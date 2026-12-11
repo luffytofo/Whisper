@@ -7,6 +7,9 @@ namespace Whisper.Core;
 
 public enum EncodingStyle
 {
+    SpokenLife,
+    SpokenTech,
+    SpokenBro,
     HanziDot,
     HanziStealth,
     Mojibake,
@@ -18,6 +21,9 @@ public static class EncodingStyleExtensions
 {
     public static EncodingStyle[] AllStyles { get; } =
     {
+        EncodingStyle.SpokenLife,
+        EncodingStyle.SpokenTech,
+        EncodingStyle.SpokenBro,
         EncodingStyle.HanziDot,
         EncodingStyle.HanziStealth,
         EncodingStyle.Mojibake,
@@ -25,8 +31,22 @@ public static class EncodingStyleExtensions
         EncodingStyle.Emoji
     };
 
+    public static bool IsSpokenStyle(this EncodingStyle style) =>
+        style is EncodingStyle.SpokenLife or EncodingStyle.SpokenTech or EncodingStyle.SpokenBro;
+
+    public static int PersonaTokenId(this EncodingStyle style) => style switch
+    {
+        EncodingStyle.SpokenLife => TinyChatLm.TokPLife,
+        EncodingStyle.SpokenTech => TinyChatLm.TokPTech,
+        EncodingStyle.SpokenBro => TinyChatLm.TokPBro,
+        _ => 0
+    };
+
     public static string ToWireString(this EncodingStyle style) => style switch
     {
+        EncodingStyle.SpokenLife => "spoken_life",
+        EncodingStyle.SpokenTech => "spoken_tech",
+        EncodingStyle.SpokenBro => "spoken_bro",
         EncodingStyle.HanziDot => "hanzi_dot",
         EncodingStyle.HanziStealth => "hanzi_stealth",
         EncodingStyle.Mojibake => "mojibake",
@@ -37,6 +57,9 @@ public static class EncodingStyleExtensions
 
     public static EncodingStyle FromWireString(string? raw, bool fallbackHideDot = false) => raw switch
     {
+        "spoken_life" => EncodingStyle.SpokenLife,
+        "spoken_tech" => EncodingStyle.SpokenTech,
+        "spoken_bro" => EncodingStyle.SpokenBro,
         "hanzi_dot" => EncodingStyle.HanziDot,
         "hanzi_stealth" => EncodingStyle.HanziStealth,
         "mojibake" => EncodingStyle.Mojibake,
@@ -47,6 +70,9 @@ public static class EncodingStyleExtensions
 
     public static string DisplayName(this EncodingStyle style) => style switch
     {
+        EncodingStyle.SpokenLife => "自然口语 · 日常亲友",
+        EncodingStyle.SpokenTech => "自然口语 · 职场技术",
+        EncodingStyle.SpokenBro => "自然口语 · 兄弟闲聊",
         EncodingStyle.HanziDot => "纯汉字 · 经典标记",
         EncodingStyle.HanziStealth => "纯汉字 · 极简无前缀",
         EncodingStyle.Mojibake => "乱码风格 · U+FFFD",
@@ -57,6 +83,9 @@ public static class EncodingStyleExtensions
 
     public static string ShortBadge(this EncodingStyle style) => style switch
     {
+        EncodingStyle.SpokenLife => "口语·日常",
+        EncodingStyle.SpokenTech => "口语·职场",
+        EncodingStyle.SpokenBro => "口语·闲聊",
         EncodingStyle.HanziDot => "·汉字",
         EncodingStyle.HanziStealth => "无·",
         EncodingStyle.Mojibake => "乱码",
@@ -67,12 +96,15 @@ public static class EncodingStyleExtensions
 
     public static string Subtitle(this EncodingStyle style) => style switch
     {
-        EncodingStyle.HanziDot => "带「·」端正汉字（最短 26 字）· 自动识别",
-        EncodingStyle.HanziStealth => "无「·」极简纯汉字（最短 25 字）· 自动识别",
-        EncodingStyle.Mojibake => "GBK 错码风格（锘 / 锟斤拷 / \uFFFD）· 自动识别",
-        EncodingStyle.TechToken => "类接口参数 tk_…（双击全选）· 自动识别",
-        EncodingStyle.Emoji => "256 日常 Emoji 编码（最短 36 个）· 自动识别",
-        _ => "带「·」端正汉字（最短 26 字）· 自动识别"
+        EncodingStyle.SpokenLife => "日常生活口语 · 自动识别",
+        EncodingStyle.SpokenTech => "办公技术口语 · 自动识别",
+        EncodingStyle.SpokenBro => "朋友闲聊口语 · 自动识别",
+        EncodingStyle.HanziDot => "带「·」汉字 · 自动识别",
+        EncodingStyle.HanziStealth => "无「·」纯汉字 · 自动识别",
+        EncodingStyle.Mojibake => "GBK 错码风格 · 自动识别",
+        EncodingStyle.TechToken => "tk_ 参数串 · 双击全选",
+        EncodingStyle.Emoji => "日常 Emoji 串 · 自动识别",
+        _ => "带「·」汉字 · 自动识别"
     };
 }
 

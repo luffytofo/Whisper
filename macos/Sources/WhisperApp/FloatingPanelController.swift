@@ -14,6 +14,7 @@ private enum PanelContentMode {
     case decrypted(plaintext: String, groupName: String?)
     case profilePicker
     case encryptedToast(groupName: String?)
+    case processing(String)
     case warning(String)
 }
 
@@ -281,6 +282,29 @@ private struct ProfilePickerView: View {
     }
 }
 
+private struct ProcessingToastView: View {
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .fixedSize()
+            Text(message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 9)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.8)
+        )
+    }
+}
+
 private struct StatusToastView: View {
     let icon: String
     let tint: Color
@@ -389,6 +413,14 @@ public final class FloatingPanelController {
         )
     }
 
+    public func showProcessing(_ message: String, near anchorRect: NSRect? = nil) {
+        present(
+            mode: .processing(message),
+            placement: .bottomCenterOfScreen(near: anchorRect),
+            autoHideAfter: nil
+        )
+    }
+
     public func showWarning(_ message: String, near anchorRect: NSRect? = nil) {
         present(
             mode: .warning(message),
@@ -493,6 +525,12 @@ public final class FloatingPanelController {
                 message: msg,
                 wrapsMultiLine: StatusToastView.shouldWrapMultiLine(msg)
             ))
+            ignoreMouse = true
+            cornerRadius = 14
+            allowDrag = false
+
+        case .processing(let msg):
+            rootView = AnyView(ProcessingToastView(message: msg))
             ignoreMouse = true
             cornerRadius = 14
             allowDrag = false

@@ -351,7 +351,13 @@ let profileFriends = PassphraseProfile(name: "老友群", passphrase: "wsp-ABCDE
 let profileStealth = PassphraseProfile(name: "极简无前缀组", passphrase: "stealth-custom-passphrase", encodingStyle: .hanziStealth)
 let profileTech = PassphraseProfile(name: "研发联调", passphrase: "tech-token-custom-key-2026", encodingStyle: .techToken)
 let profileEmoji = PassphraseProfile(name: "表情包群", passphrase: "emoji-chat-custom-key-2026", encodingStyle: .emoji)
-let allProfiles = [profileDefault, profileFriends, profileStealth, profileTech, profileEmoji]
+let profileSpokenLife = PassphraseProfile(name: "亲友口语组", passphrase: "wsp-LIFE234-56789AB-CDEFGHJ-KLMNPQR", encodingStyle: .spokenLife)
+let profileSpokenTech = PassphraseProfile(name: "运维排障组", passphrase: "wsp-TECH234-56789AB-CDEFGHJ-KLMNPQR", encodingStyle: .spokenTech)
+let profileSpokenBro  = PassphraseProfile(name: "兄弟开黑组", passphrase: "wsp-BRO2345-6789ABC-DEFGHJK-LMNPQRS", encodingStyle: .spokenBro)
+let allProfiles = [
+    profileDefault, profileFriends, profileStealth, profileTech, profileEmoji,
+    profileSpokenLife, profileSpokenTech, profileSpokenBro
+]
 
 for targetProfile in allProfiles {
     let plain = "测试分组「\(targetProfile.name)」今晚老地方见！"
@@ -365,6 +371,11 @@ for targetProfile in allProfiles {
         assertTrue(enc.hasPrefix("@张三\(wxSpace)锘\u{FFFD}"), "Mojibake profile should include 锘\\u{FFFD} prefix")
     } else if targetProfile.encodingStyle == .techToken {
         assertTrue(enc.hasPrefix("@张三\(wxSpace)tk_"), "TechToken profile should include tk_ prefix")
+    } else if targetProfile.encodingStyle.isSpokenStyle {
+        assertTrue(enc.hasPrefix("@张三\(wxSpace)"), "Spoken profile must preserve @mention prefix")
+        let body = String(enc.dropFirst("@张三\(wxSpace)".count))
+        assertTrue(!body.hasPrefix(" ") && !body.hasSuffix(" ") && !body.contains("  "), "Spoken output must not have leading/trailing/double spaces")
+        assertTrue(!body.hasSuffix("。"), "Spoken WeChat output should omit trailing formal period")
     }
     let analysis = engine.analyzeForMultiProfile(
         enc,
@@ -415,6 +426,23 @@ assertTrue(try engine.decrypt(v1HanziNoDot, passphrase: v1Pass) == v1Plain, "Vec
 assertTrue(try engine.decrypt(v1Mojibake, passphrase: v1Pass) == v1Plain, "Vector 1 mojibake decrypt failed")
 assertTrue(try engine.decrypt(v1TechToken, passphrase: v1Pass) == v1Plain, "Vector 1 techToken decrypt failed")
 assertTrue(try engine.decrypt(v1Emoji, passphrase: v1Pass) == v1Plain, "Vector 1 emoji decrypt failed")
+let v1SpokenSalt: UInt16 = 0x42A7
+let v1SpokenSeed = dataFromHex("0123456789abcdeffedcba9876543210")
+let v1SpokenLife = try SpokenStegoCodec.encryptSpokenDeterministic(
+    plaintext: v1Plain, passphrase: v1Pass, style: .spokenLife,
+    salt16: v1SpokenSalt, tailSeed16: v1SpokenSeed, crypto: fuzzCrypto
+)
+let v1SpokenTech = try SpokenStegoCodec.encryptSpokenDeterministic(
+    plaintext: v1Plain, passphrase: v1Pass, style: .spokenTech,
+    salt16: v1SpokenSalt, tailSeed16: v1SpokenSeed, crypto: fuzzCrypto
+)
+let v1SpokenBro = try SpokenStegoCodec.encryptSpokenDeterministic(
+    plaintext: v1Plain, passphrase: v1Pass, style: .spokenBro,
+    salt16: v1SpokenSalt, tailSeed16: v1SpokenSeed, crypto: fuzzCrypto
+)
+assertTrue(try engine.decrypt(v1SpokenLife, passphrase: v1Pass) == v1Plain, "Vector 1 spokenLife decrypt failed")
+assertTrue(try engine.decrypt(v1SpokenTech, passphrase: v1Pass) == v1Plain, "Vector 1 spokenTech decrypt failed")
+assertTrue(try engine.decrypt(v1SpokenBro, passphrase: v1Pass) == v1Plain, "Vector 1 spokenBro decrypt failed")
 
 let v2Pass = SaltedCrypto.defaultPassphrase
 let v2Plain = String(repeating: "Whisper跨平台协议测试，支持中英文、标点与长文本压缩！", count: 3)
@@ -438,6 +466,23 @@ assertTrue(try engine.decrypt(v2HanziNoDot, passphrase: v2Pass) == v2Plain, "Vec
 assertTrue(try engine.decrypt(v2Mojibake, passphrase: v2Pass) == v2Plain, "Vector 2 mojibake decrypt failed")
 assertTrue(try engine.decrypt(v2TechToken, passphrase: v2Pass) == v2Plain, "Vector 2 techToken decrypt failed")
 assertTrue(try engine.decrypt(v2Emoji, passphrase: v2Pass) == v2Plain, "Vector 2 emoji decrypt failed")
+let v2SpokenSalt: UInt16 = 0xBEEF
+let v2SpokenSeed = dataFromHex("89abcdef012345671032547698badcfe")
+let v2SpokenLife = try SpokenStegoCodec.encryptSpokenDeterministic(
+    plaintext: v2Plain, passphrase: v2Pass, style: .spokenLife,
+    salt16: v2SpokenSalt, tailSeed16: v2SpokenSeed, crypto: fuzzCrypto
+)
+let v2SpokenTech = try SpokenStegoCodec.encryptSpokenDeterministic(
+    plaintext: v2Plain, passphrase: v2Pass, style: .spokenTech,
+    salt16: v2SpokenSalt, tailSeed16: v2SpokenSeed, crypto: fuzzCrypto
+)
+let v2SpokenBro = try SpokenStegoCodec.encryptSpokenDeterministic(
+    plaintext: v2Plain, passphrase: v2Pass, style: .spokenBro,
+    salt16: v2SpokenSalt, tailSeed16: v2SpokenSeed, crypto: fuzzCrypto
+)
+assertTrue(try engine.decrypt(v2SpokenLife, passphrase: v2Pass) == v2Plain, "Vector 2 spokenLife decrypt failed")
+assertTrue(try engine.decrypt(v2SpokenTech, passphrase: v2Pass) == v2Plain, "Vector 2 spokenTech decrypt failed")
+assertTrue(try engine.decrypt(v2SpokenBro, passphrase: v2Pass) == v2Plain, "Vector 2 spokenBro decrypt failed")
 
 struct VectorEntry: Codable, Equatable {
     let name: String
@@ -453,6 +498,11 @@ struct VectorEntry: Codable, Equatable {
     let mojibake: String
     let techToken: String
     let emoji: String
+    let spokenSalt16Hex: String
+    let spokenTailSeedHex: String
+    let spokenLife: String
+    let spokenTech: String
+    let spokenBro: String
 }
 
 struct VectorFile: Codable, Equatable {
@@ -462,7 +512,7 @@ struct VectorFile: Codable, Equatable {
 }
 
 let generatedFile = VectorFile(
-    protocolVersion: "Whisper.v1",
+    protocolVersion: "Whisper.v2",
     argon2id: [
         "type": "argon2id",
         "version": "0x13",
@@ -486,7 +536,12 @@ let generatedFile = VectorFile(
             hanziNoDot: v1HanziNoDot,
             mojibake: v1Mojibake,
             techToken: v1TechToken,
-            emoji: v1Emoji
+            emoji: v1Emoji,
+            spokenSalt16Hex: String(format: "%04x", v1SpokenSalt),
+            spokenTailSeedHex: hexString(v1SpokenSeed),
+            spokenLife: v1SpokenLife,
+            spokenTech: v1SpokenTech,
+            spokenBro: v1SpokenBro
         ),
         VectorEntry(
             name: "long_deflated_default_passphrase",
@@ -501,7 +556,12 @@ let generatedFile = VectorFile(
             hanziNoDot: v2HanziNoDot,
             mojibake: v2Mojibake,
             techToken: v2TechToken,
-            emoji: v2Emoji
+            emoji: v2Emoji,
+            spokenSalt16Hex: String(format: "%04x", v2SpokenSalt),
+            spokenTailSeedHex: hexString(v2SpokenSeed),
+            spokenLife: v2SpokenLife,
+            spokenTech: v2SpokenTech,
+            spokenBro: v2SpokenBro
         )
     ]
 )
@@ -526,4 +586,22 @@ if CommandLine.arguments.contains("--write-vectors") {
     print("  ✅ spec/test_vectors.json verified bit-for-bit!")
 }
 
-print("\n🎉 All 8 Whisper v1 (ChaCha20-Poly1305 + Argon2id + Stealth + @mention) self-tests passed!")
+print("🔎 [9/9] Verifying Symmetric Neural Compression + ChaCha20-SIV Spoken Stego...")
+assertTrue(SpokenStegoCodec.isModelAvailable, "SpokenStegoCodec model whisper_talk_v1.bin must be available")
+let spokenSample1 = try engine.encrypt("今晚十点1806见，别带工作手机", using: profileSpokenTech)
+let spokenSample2 = try engine.encrypt("今晚十点1806见，别带工作手机", using: profileSpokenTech)
+assertTrue(spokenSample1 != spokenSample2, "Salted spoken encryption must produce distinct sentences on repeat")
+assertTrue(try engine.decrypt(spokenSample1, passphrase: profileSpokenTech.passphrase) == "今晚十点1806见，别带工作手机", "Spoken Tech decrypt mismatch")
+print("  💬 Spoken Tech sample (\(spokenSample1.count) chars): \(spokenSample1)")
+
+let spokenBroSample = try engine.encrypt("到了吗？楼下等你 🚀", using: profileSpokenBro)
+assertTrue(try engine.decrypt(spokenBroSample, passphrase: profileSpokenBro.passphrase) == "到了吗？楼下等你 🚀", "Spoken Bro emoji plaintext decrypt mismatch")
+print("  💬 Spoken Bro sample (\(spokenBroSample.count) chars): \(spokenBroSample)")
+
+let casualNonStego = "刚下楼拿了个外卖 今天外头风还挺大的"
+assertTrue(
+    engine.analyzeForMultiProfile(casualNonStego, profiles: allProfiles, preferredProfileID: profileSpokenLife.id) == .needsEncryption(casualNonStego),
+    "Ordinary non-stego WeChat speech must not false-positive decrypt"
+)
+
+print("\n🎉 All 9 Whisper v2 (ChaCha20-Poly1305 + ChaCha20-SIV + Neural Spoken Stego + @mention) self-tests passed!")

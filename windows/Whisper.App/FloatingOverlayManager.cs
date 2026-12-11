@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using Whisper.Core;
@@ -440,31 +441,54 @@ public sealed class FloatingOverlayManager : IDisposable
             onOutsideClick: () => win.Dispatcher.BeginInvoke(Dismiss));
     }
 
-    public void ShowEncryptedToast(string? profileName, Win32Interop.RECT anchorRect)
-    {
-        string text = string.IsNullOrWhiteSpace(profileName) ? "已转换" : $"已用「{profileName}」转换";
-        ShowToast(text, isWarning: false, anchorRect, durationSeconds: 1.35);
-    }
-
     public void ShowWarning(string message, Win32Interop.RECT? anchorRect)
     {
         Win32Interop.RECT targetRect = anchorRect ?? DefaultCursorRect();
-        ShowToast(message, isWarning: true, targetRect, durationSeconds: 2.5);
+        ShowToast(message, iconText: "⚠", accentHex: "#FBBF24", borderHex: "#66FBBF24", targetRect, durationSeconds: 2.5, pulseIcon: false);
     }
 
-    private void ShowToast(string message, bool isWarning, Win32Interop.RECT anchorRect, double durationSeconds)
+    public void ShowProcessing(string message, Win32Interop.RECT? anchorRect)
+    {
+        Win32Interop.RECT targetRect = anchorRect ?? DefaultCursorRect();
+        ShowToast(message, iconText: "⏳", accentHex: "#38BDF8", borderHex: "#5538BDF8", targetRect, durationSeconds: null, pulseIcon: true);
+    }
+
+    public void ShowEncryptedToast(string? profileName, Win32Interop.RECT anchorRect)
+    {
+        string text = string.IsNullOrWhiteSpace(profileName) ? "已转换" : $"已用「{profileName}」转换";
+        ShowToast(text, iconText: "✨", accentHex: "#38BDF8", borderHex: "#4438BDF8", anchorRect, durationSeconds: 1.35, pulseIcon: false);
+    }
+
+    private void ShowToast(
+        string message,
+        string iconText,
+        string accentHex,
+        string borderHex,
+        Win32Interop.RECT anchorRect,
+        double? durationSeconds,
+        bool pulseIcon)
     {
         Dismiss();
 
         var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(new TextBlock
+        var iconBlock = new TextBlock
         {
-            Text = isWarning ? "⚠" : "✨",
+            Text = iconText,
             FontSize = 12,
-            Foreground = MakeBrush(isWarning ? "#FBBF24" : "#38BDF8"),
+            Foreground = MakeBrush(accentHex),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 6, 0)
-        });
+        };
+        if (pulseIcon)
+        {
+            var pulse = new DoubleAnimation(0.35, 1.0, new Duration(TimeSpan.FromMilliseconds(520)))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever
+            };
+            iconBlock.BeginAnimation(UIElement.OpacityProperty, pulse);
+        }
+        row.Children.Add(iconBlock);
         row.Children.Add(new TextBlock
         {
             Text = message,
@@ -479,7 +503,7 @@ public sealed class FloatingOverlayManager : IDisposable
         var pill = new Border
         {
             Background = MakeBrush("#E81B1F2E"),
-            BorderBrush = MakeBrush(isWarning ? "#66FBBF24" : "#4438BDF8"),
+            BorderBrush = MakeBrush(borderHex),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(18),
             Padding = new Thickness(14, 7, 14, 7),
@@ -494,9 +518,12 @@ public sealed class FloatingOverlayManager : IDisposable
         };
 
         _ = ShowOverlayWindow(pill, clickThrough: true, anchorRect, placementAbove: false);
-        _autoDismissTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(durationSeconds) };
-        _autoDismissTimer.Tick += (_, _) => Dismiss();
-        _autoDismissTimer.Start();
+        if (durationSeconds.HasValue)
+        {
+            _autoDismissTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(durationSeconds.Value) };
+            _autoDismissTimer.Tick += (_, _) => Dismiss();
+            _autoDismissTimer.Start();
+        }
     }
 
     private void UpdatePickerVisuals()

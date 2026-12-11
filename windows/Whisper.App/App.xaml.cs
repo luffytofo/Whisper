@@ -144,8 +144,20 @@ public partial class App : Application
             List<PassphraseProfile> profiles = settings.Profiles.Select(p => p.Clone()).ToList();
             Guid prefId = settings.SelectedProfileId;
 
-            MultiProfileAnalysis analysis = await Task.Run(() =>
-                _engine.AnalyzeForMultiProfile(capture.Text, profiles, prefId));
+            using var analyzeHudCts = new CancellationTokenSource();
+            bool analyzeHudShown = false;
+            _ = ShowDelayedProcessingHudAsync("正在识别密文…", capture.CursorAnchorRect, analyzeHudCts.Token, () => analyzeHudShown = true);
+
+            MultiProfileAnalysis analysis;
+            try
+            {
+                analysis = await Task.Run(() =>
+                    _engine.AnalyzeForMultiProfile(capture.Text, profiles, prefId));
+            }
+            finally
+            {
+                analyzeHudCts.Cancel();
+            }
 
             switch (analysis.Kind)
             {
@@ -161,6 +173,7 @@ public partial class App : Application
                     break;
 
                 case MultiProfileAnalysisKind.NeedsEncryption:
+                    if (analyzeHudShown) _overlayManager.Dismiss();
                     string plaintext = analysis.TextOrError!;
                     Win32Interop.RECT sendAnchor = capture.CaretAnchorRect ?? capture.CursorAnchorRect;
                     if (profiles.Count <= 1)
@@ -206,9 +219,14 @@ public partial class App : Application
         var settings = AppSettings.Shared;
         settings.SelectProfile(chosen.Id);
 
+        string hudLabel = chosen.EncodingStyle.IsSpokenStyle() ? "正在生成自然口语…" : "正在加密转换…";
+        using var encryptHudCts = new CancellationTokenSource();
+        _ = ShowDelayedProcessingHudAsync(hudLabel, sendAnchor, encryptHudCts.Token, null);
+
         try
         {
             string disguised = await Task.Run(() => _engine.Encrypt(plaintext, chosen));
+            encryptHudCts.Cancel();
             await SystemTextBridge.ReplaceSelectionAsync(
                 disguised,
                 capture.TargetHwnd,
@@ -221,8 +239,30 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
+            encryptHudCts.Cancel();
             SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
             _overlayManager.ShowWarning($"加密失败：{ex.Message}", sendAnchor);
+        }
+    }
+
+    private async Task ShowDelayedProcessingHudAsync(
+        string message,
+        Win32Interop.RECT anchorRect,
+        CancellationToken token,
+        Action? onShown)
+    {
+        try
+        {
+            await Task.Delay(60, token);
+            if (!token.IsCancellationRequested && _isProcessingHotKey)
+            {
+                onShown?.Invoke();
+                _overlayManager.ShowProcessing(message, anchorRect);
+            }
+        }
+        catch (TaskCanceledException)
+        {
+            // Completed within 60ms — zero flicker
         }
     }
 

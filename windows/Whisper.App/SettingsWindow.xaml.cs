@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -476,30 +477,48 @@ public partial class SettingsWindow : Window
         PlaygroundStatusText.Text = "已清空";
     }
 
+    private bool _isPlaygroundBusy;
+
     private async void OnPlaygroundEncryptClick(object sender, RoutedEventArgs e)
     {
+        if (_isPlaygroundBusy) return;
         string input = PlaygroundInputBox.Text;
         PassphraseProfile profile = AppSettings.Shared.SelectedProfile.Clone();
         if (_playgroundStyleOverride.HasValue)
         {
             profile.EncodingStyle = _playgroundStyleOverride.Value;
         }
-        PlaygroundStatusText.Text = "正在加盐加密...";
+        _isPlaygroundBusy = true;
+        PlaygroundEncryptBtn.IsEnabled = false;
+        PlaygroundSmartBtn.IsEnabled = false;
+        PlaygroundStatusText.Text = profile.EncodingStyle.IsSpokenStyle()
+            ? "⏳ 正在生成自然口语..."
+            : "⏳ 正在加盐加密...";
         try
         {
+            var sw = Stopwatch.StartNew();
             string cipher = await Task.Run(() => _engine.Encrypt(input, profile));
+            sw.Stop();
             PlaygroundOutputBox.Text = cipher;
             int runeCount = cipher.EnumerateRunes().Count();
-            PlaygroundStatusText.Text = $"已用「{profile.Name} · {profile.EncodingStyle.ShortBadge()}」加密 · {runeCount} 字符";
+            long ms = Math.Max(1, sw.ElapsedMilliseconds);
+            PlaygroundStatusText.Text = $"已用「{profile.Name} · {profile.EncodingStyle.ShortBadge()}」加密 · {runeCount} 字符 · {ms} ms";
         }
         catch (Exception ex)
         {
             PlaygroundStatusText.Text = $"转换失败：{ex.Message}";
         }
+        finally
+        {
+            _isPlaygroundBusy = false;
+            PlaygroundEncryptBtn.IsEnabled = true;
+            PlaygroundSmartBtn.IsEnabled = true;
+        }
     }
 
     private async void OnPlaygroundSmartClick(object sender, RoutedEventArgs e)
     {
+        if (_isPlaygroundBusy) return;
         string input = PlaygroundInputBox.Text;
         var profiles = AppSettings.Shared.Profiles.Select(p => p.Clone()).ToList();
         Guid prefId = AppSettings.Shared.SelectedProfileId;
@@ -509,32 +528,47 @@ public partial class SettingsWindow : Window
             active.EncodingStyle = _playgroundStyleOverride.Value;
         }
 
-        PlaygroundStatusText.Text = "正在智能识别...";
-        MultiProfileAnalysis analysis = await Task.Run(() =>
-            _engine.AnalyzeForMultiProfile(input, profiles, prefId));
-
-        switch (analysis.Kind)
+        _isPlaygroundBusy = true;
+        PlaygroundEncryptBtn.IsEnabled = false;
+        PlaygroundSmartBtn.IsEnabled = false;
+        PlaygroundStatusText.Text = "⏳ 正在智能识别...";
+        try
         {
-            case MultiProfileAnalysisKind.Decrypted:
-                PlaygroundOutputBox.Text = analysis.Match!.Plaintext;
-                PlaygroundStatusText.Text = $"识别为加密文本 → 匹配「{analysis.Match.Profile.Name}」还原成功";
-                break;
-            case MultiProfileAnalysisKind.NeedsEncryption:
-                try
-                {
+            var sw = Stopwatch.StartNew();
+            MultiProfileAnalysis analysis = await Task.Run(() =>
+                _engine.AnalyzeForMultiProfile(input, profiles, prefId));
+
+            switch (analysis.Kind)
+            {
+                case MultiProfileAnalysisKind.Decrypted:
+                    sw.Stop();
+                    PlaygroundOutputBox.Text = analysis.Match!.Plaintext;
+                    PlaygroundStatusText.Text = $"识别为加密文本 → 匹配「{analysis.Match.Profile.Name}」还原成功 · {Math.Max(1, sw.ElapsedMilliseconds)} ms";
+                    break;
+                case MultiProfileAnalysisKind.NeedsEncryption:
+                    PlaygroundStatusText.Text = active.EncodingStyle.IsSpokenStyle()
+                        ? "⏳ 识别为明文，正在生成自然口语..."
+                        : "⏳ 识别为明文，正在加密...";
                     string cipher = await Task.Run(() => _engine.Encrypt(analysis.TextOrError!, active));
+                    sw.Stop();
                     PlaygroundOutputBox.Text = cipher;
                     int runeCount = cipher.EnumerateRunes().Count();
-                    PlaygroundStatusText.Text = $"识别为明文 → 已用「{active.Name} · {active.EncodingStyle.ShortBadge()}」加密（{runeCount} 字符）";
-                }
-                catch (Exception ex)
-                {
-                    PlaygroundStatusText.Text = $"加密失败：{ex.Message}";
-                }
-                break;
-            case MultiProfileAnalysisKind.Error:
-                PlaygroundStatusText.Text = analysis.TextOrError ?? "无法处理输入内容";
-                break;
+                    PlaygroundStatusText.Text = $"识别为明文 → 已用「{active.Name} · {active.EncodingStyle.ShortBadge()}」加密（{runeCount} 字符 · {Math.Max(1, sw.ElapsedMilliseconds)} ms）";
+                    break;
+                case MultiProfileAnalysisKind.Error:
+                    PlaygroundStatusText.Text = analysis.TextOrError ?? "无法处理输入内容";
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            PlaygroundStatusText.Text = $"处理失败：{ex.Message}";
+        }
+        finally
+        {
+            _isPlaygroundBusy = false;
+            PlaygroundEncryptBtn.IsEnabled = true;
+            PlaygroundSmartBtn.IsEnabled = true;
         }
     }
 

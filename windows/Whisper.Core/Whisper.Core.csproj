@@ -6,4 +6,7 @@
     <RootNamespace>Whisper.Core</RootNamespace>
     <AssemblyName>Whisper.Core</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\spec\whisper_talk_v1.bin" LogicalName="Whisper.Core.whisper_talk_v1.bin" Condition="Exists('..\..\spec\whisper_talk_v1.bin')" />
+  </ItemGroup>
 </Project>

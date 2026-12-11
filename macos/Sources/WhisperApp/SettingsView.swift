@@ -197,6 +197,7 @@ public struct SettingsView: View {
     @State private var showPlaygroundStylePopover = false
     @State private var playgroundStyleOverride: EncodingStyle? = nil
     @State private var playgroundCopied = false
+    @State private var isPlaygroundBusy = false
 
     public init(
         previewTrustedOverride: Bool? = nil,
@@ -518,7 +519,7 @@ public struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 7) {
                         GuideStepRow(step: "1", tint: .teal, text: "双击或拖选对方发来的加密文本")
                         GuideStepRow(step: "2", tint: .teal, text: "按下快捷键，气泡正上方弹出原文")
-                        GuideStepRow(step: "3", tint: .teal, text: "自动匹配口令与格式（汉字/乱码/Token/表情）")
+                        GuideStepRow(step: "3", tint: .teal, text: "自动匹配口令与风格（口语/汉字/乱码/表情）")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -532,12 +533,12 @@ public struct SettingsView: View {
 
             // Bottom Subtle Security Footer
             HStack {
-                Label("ChaCha20-Poly1305 · Argon2id (64 MiB) · 纯本地离线硬件加密", systemImage: "lock.shield.fill")
+                Label("ChaCha20-Poly1305 / SIV · Argon2id (64 MiB) · 纯本地离线硬件加密", systemImage: "lock.shield.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 Spacer()
-                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0")")
+                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0")")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -903,7 +904,7 @@ public struct SettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
-                    .frame(width: 170)
+                    .frame(width: 180)
                     .fixedSize()
                 }
             }
@@ -1159,54 +1160,100 @@ public struct SettingsView: View {
             // Center Action Bar
             HStack(spacing: 8) {
                 Button {
+                    guard !isPlaygroundBusy else { return }
                     var chosen = settings.selectedProfile
                     if let overrideStyle = playgroundStyleOverride {
                         chosen.encodingStyle = overrideStyle
                     }
-                    do {
-                        let res = try engine.encrypt(playgroundInput, using: chosen)
-                        playgroundOutput = res
-                        playgroundStatus = "已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密 · \(res.count) 字符"
-                    } catch {
-                        playgroundStatus = "转换失败：\(error.localizedDescription)"
+                    let inputSnapshot = playgroundInput
+                    let eng = engine
+                    isPlaygroundBusy = true
+                    playgroundStatus = chosen.encodingStyle.isSpokenStyle ? "正在生成自然口语…" : "正在加密转换…"
+
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let t0 = CFAbsoluteTimeGetCurrent()
+                        let result = Result { try eng.encrypt(inputSnapshot, using: chosen) }
+                        let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded()))
+                        DispatchQueue.main.async {
+                            isPlaygroundBusy = false
+                            switch result {
+                            case .success(let res):
+                                playgroundOutput = res
+                                playgroundStatus = "已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密 · \(res.count) 字符 · \(elapsedMs) ms"
+                            case .failure(let error):
+                                playgroundStatus = "转换失败：\(error.localizedDescription)"
+                            }
+                        }
                     }
                 } label: {
                     Label("转换加密", systemImage: "sparkles")
                         .lineLimit(1)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(isPlaygroundBusy)
                 .fixedSize()
 
                 Button {
-                    switch engine.analyzeForMultiProfile(
-                        playgroundInput,
-                        profiles: settings.profiles,
-                        preferredProfileID: settings.selectedProfileID
-                    ) {
-                    case .decrypted(let match):
-                        playgroundOutput = match.plaintext
-                        playgroundStatus = "已匹配「\(match.profile.name)」还原成功"
-                    case .needsEncryption(let text):
-                        var chosen = settings.selectedProfile
-                        if let overrideStyle = playgroundStyleOverride {
-                            chosen.encodingStyle = overrideStyle
+                    guard !isPlaygroundBusy else { return }
+                    let inputSnapshot = playgroundInput
+                    let profilesSnapshot = settings.profiles
+                    let selectedIDSnapshot = settings.selectedProfileID
+                    var chosen = settings.selectedProfile
+                    if let overrideStyle = playgroundStyleOverride {
+                        chosen.encodingStyle = overrideStyle
+                    }
+                    let eng = engine
+                    isPlaygroundBusy = true
+                    playgroundStatus = "正在智能识别…"
+
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let t0 = CFAbsoluteTimeGetCurrent()
+                        let analysis = eng.analyzeForMultiProfile(
+                            inputSnapshot,
+                            profiles: profilesSnapshot,
+                            preferredProfileID: selectedIDSnapshot
+                        )
+                        switch analysis {
+                        case .decrypted(let match):
+                            let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded()))
+                            DispatchQueue.main.async {
+                                isPlaygroundBusy = false
+                                playgroundOutput = match.plaintext
+                                playgroundStatus = "已匹配「\(match.profile.name)」还原成功 · \(elapsedMs) ms"
+                            }
+                        case .needsEncryption(let text):
+                            let encResult = Result { try eng.encrypt(text, using: chosen) }
+                            let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded()))
+                            DispatchQueue.main.async {
+                                isPlaygroundBusy = false
+                                switch encResult {
+                                case .success(let c):
+                                    playgroundOutput = c
+                                    playgroundStatus = "识别为原文 · 已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密（\(c.count) 字符 · \(elapsedMs) ms）"
+                                case .failure(let error):
+                                    playgroundStatus = "转换失败：\(error.localizedDescription)"
+                                }
+                            }
+                        case .error(let msg):
+                            DispatchQueue.main.async {
+                                isPlaygroundBusy = false
+                                playgroundStatus = "提示：\(msg)"
+                            }
                         }
-                        do {
-                            let c = try engine.encrypt(text, using: chosen)
-                            playgroundOutput = c
-                            playgroundStatus = "识别为原文 · 已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密（\(c.count) 字符）"
-                        } catch {
-                            playgroundStatus = "转换失败：\(error.localizedDescription)"
-                        }
-                    case .error(let msg):
-                        playgroundStatus = "提示：\(msg)"
                     }
                 } label: {
                     Label("智能识别（同 \(settings.hotKeyDisplayString)）", systemImage: "wand.and.stars")
                         .lineLimit(1)
                 }
                 .buttonStyle(.bordered)
+                .disabled(isPlaygroundBusy)
                 .fixedSize()
+
+                if isPlaygroundBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .fixedSize()
+                }
 
                 Spacer(minLength: 8)
 

@@ -53,6 +53,7 @@ public sealed class WhisperEngine
 
     public void Prewarm(IEnumerable<PassphraseProfile> profiles)
     {
+        SpokenStegoCodec.Prewarm();
         var distinct = new HashSet<string>(StringComparer.Ordinal);
         foreach (PassphraseProfile p in profiles)
         {
@@ -95,6 +96,13 @@ public sealed class WhisperEngine
                     if (core.Length == 0)
                     {
                         outSb.Append(seg.Content);
+                    }
+                    else if (style.IsSpokenStyle())
+                    {
+                        outSb.Append(leadWs);
+                        outSb.Append(SpokenStegoCodec.EncryptSpoken(core, passphrase, style, _crypto));
+                        outSb.Append(trailWs);
+                        encryptedChunks++;
                     }
                     else
                     {
@@ -141,6 +149,12 @@ public sealed class WhisperEngine
                     break;
                 case DisguiseAnalysisKind.ExplicitInvalid:
                     throw new WhisperCryptoException(WhisperCryptoErrorCode.TruncatedData);
+                case DisguiseAnalysisKind.NotCiphertext:
+                    foreach (var cand in SpokenStegoCodec.ExtractCandidatePackets(core))
+                    {
+                        _ = SpokenStegoCodec.DecryptPacket(cand, passphrase, _crypto);
+                    }
+                    break;
             }
         }
         throw new WhisperCryptoException(WhisperCryptoErrorCode.InvalidHeader);
@@ -285,6 +299,12 @@ public sealed class WhisperEngine
                                 decryptedCount++;
                                 evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, matchedPlain, trailWs));
                             }
+                            else if (TryDecryptSpokenMulti(core, orderedProfiles) is { } spokenHit)
+                            {
+                                firstMatchedProfile ??= spokenHit.Profile;
+                                decryptedCount++;
+                                evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, spokenHit.Plaintext, trailWs));
+                            }
                             else
                             {
                                 plaintextCount++;
@@ -293,8 +313,17 @@ public sealed class WhisperEngine
                             break;
                         }
                         case DisguiseAnalysisKind.NotCiphertext:
-                            plaintextCount++;
-                            evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
+                            if (TryDecryptSpokenMulti(core, orderedProfiles) is { } spokenMatch)
+                            {
+                                firstMatchedProfile ??= spokenMatch.Profile;
+                                decryptedCount++;
+                                evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, spokenMatch.Plaintext, trailWs));
+                            }
+                            else
+                            {
+                                plaintextCount++;
+                                evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
+                            }
                             break;
                     }
                     break;
@@ -384,14 +413,30 @@ public sealed class WhisperEngine
                             }
                             catch
                             {
-                                plaintextCount++;
-                                evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
+                                if (TryDecryptSpokenSingle(core, passphrase, style) is { } spokenPlain)
+                                {
+                                    decryptedCount++;
+                                    evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, spokenPlain, trailWs));
+                                }
+                                else
+                                {
+                                    plaintextCount++;
+                                    evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
+                                }
                             }
                             break;
 
                         case DisguiseAnalysisKind.NotCiphertext:
-                            plaintextCount++;
-                            evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
+                            if (TryDecryptSpokenSingle(core, passphrase, style) is { } spPlain)
+                            {
+                                decryptedCount++;
+                                evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, spPlain, trailWs));
+                            }
+                            else
+                            {
+                                plaintextCount++;
+                                evaluated.Add(new EvaluatedToken(TokenKind.Plaintext, leadWs, core, trailWs));
+                            }
                             break;
                     }
                     break;
@@ -430,9 +475,16 @@ public sealed class WhisperEngine
                         outSb.Append(tok.Part1);
                         break;
                     case TokenKind.Plaintext:
-                        SaltedBitStream stream = _crypto.EncryptToBitStream(tok.Part2, passphrase);
                         outSb.Append(tok.Part1);
-                        outSb.Append(DisguiseCodec.Encode(stream, style));
+                        if (style.IsSpokenStyle())
+                        {
+                            outSb.Append(SpokenStegoCodec.EncryptSpoken(tok.Part2, passphrase, style, _crypto));
+                        }
+                        else
+                        {
+                            SaltedBitStream stream = _crypto.EncryptToBitStream(tok.Part2, passphrase);
+                            outSb.Append(DisguiseCodec.Encode(stream, style));
+                        }
                         outSb.Append(tok.Part3);
                         break;
                 }
@@ -483,6 +535,47 @@ public sealed class WhisperEngine
             }
         }
         return sb.ToString();
+    }
+
+    private MatchedDecryption? TryDecryptSpokenMulti(string core, IReadOnlyList<PassphraseProfile> orderedProfiles)
+    {
+        int prefPersona = orderedProfiles.Count > 0 ? orderedProfiles[0].EncodingStyle.PersonaTokenId() : 0;
+        var candidates = SpokenStegoCodec.ExtractCandidatePackets(core, prefPersona);
+        if (candidates.Count == 0) return null;
+
+        foreach (var cand in candidates)
+        {
+            foreach (PassphraseProfile profile in orderedProfiles)
+            {
+                try
+                {
+                    string plain = SpokenStegoCodec.DecryptPacket(cand, profile.Passphrase, _crypto);
+                    return new MatchedDecryption(plain, profile);
+                }
+                catch
+                {
+                    // Next profile
+                }
+            }
+        }
+        return null;
+    }
+
+    private string? TryDecryptSpokenSingle(string core, string passphrase, EncodingStyle preferredStyle)
+    {
+        var candidates = SpokenStegoCodec.ExtractCandidatePackets(core, preferredStyle.PersonaTokenId());
+        foreach (var cand in candidates)
+        {
+            try
+            {
+                return SpokenStegoCodec.DecryptPacket(cand, passphrase, _crypto);
+            }
+            catch
+            {
+                // Next candidate persona
+            }
+        }
+        return null;
     }
 
     private static (string Lead, string Core, string Trail) SplitOuterWhitespace(string s)
