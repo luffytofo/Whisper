@@ -624,6 +624,7 @@ public sealed class TinyChatLm
         }
 
         int ropeBase = pos * halfHd;
+        Span<long> vAcc = stackalloc long[ExpectedHeadDim];
 
         for (int l = 0; l < _nLayers; l++)
         {
@@ -684,7 +685,6 @@ public sealed class TinyChatLm
                 }
                 if (sumW == 0) sumW = 1;
 
-                Span<long> vAcc = stackalloc long[ExpectedHeadDim];
                 vAcc.Clear();
                 for (int t = 0; t <= pos; t++)
                 {
