@@ -19,6 +19,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var statusMenuItem: NSMenuItem?
     private var permissionMenuItem: NSMenuItem?
     private var profilesMenuItem: NSMenuItem?
+    private var updateMenuItem: NSMenuItem?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -34,6 +35,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             self?.schedulePrewarm(immediate: false)
         }
         schedulePrewarm(immediate: true)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+            UpdateManager.shared.checkForUpdates(silent: true)
+        }
 
         if !SystemTextBridge.isAccessibilityTrusted(prompt: false) {
             SystemTextBridge.resetStaleAccessibilityPermission { [weak self] in
@@ -120,6 +125,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let playgroundItem = NSMenuItem(title: "打开试炼场...", action: #selector(openPlaygroundMenu), keyEquivalent: "t")
         playgroundItem.target = self
         menu.addItem(playgroundItem)
+
+        let updItem = NSMenuItem(title: "检查更新...", action: #selector(checkOrApplyUpdateMenu), keyEquivalent: "")
+        updItem.target = self
+        menu.addItem(updItem)
+        self.updateMenuItem = updItem
 
         menu.addItem(NSMenuItem.separator())
 
@@ -212,6 +222,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                     sub.addItem(item)
                 }
             }
+        }
+
+        if let updItem = updateMenuItem {
+            switch UpdateManager.shared.status {
+            case .available(let release):
+                updItem.title = "✨ 发现新版本 v\(release.version) · 点击更新"
+                updItem.isEnabled = true
+            case .downloading(let ver, let progress):
+                updItem.title = "正在下载 v\(ver) (\(Int(progress * 100))%)..."
+                updItem.isEnabled = false
+            case .installing(let ver):
+                updItem.title = "正在安装 v\(ver)..."
+                updItem.isEnabled = false
+            case .checking:
+                updItem.title = "正在检查更新..."
+                updItem.isEnabled = false
+            default:
+                updItem.title = "检查更新 (v\(UpdateManager.shared.currentVersion))..."
+                updItem.isEnabled = true
+            }
+        }
+    }
+
+    @objc private func checkOrApplyUpdateMenu() {
+        switch UpdateManager.shared.status {
+        case .available(let release):
+            openSettings(tab: 0)
+            UpdateManager.shared.downloadAndInstall(release)
+        default:
+            openSettings(tab: 0)
+            UpdateManager.shared.checkForUpdates(silent: false)
         }
     }
 

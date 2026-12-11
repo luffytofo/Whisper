@@ -170,6 +170,28 @@ public sealed class TrayIconManager : IDisposable
             CloseMenu();
             OpenSettingsRequested?.Invoke(2);
         }));
+
+        UpdateState updState = UpdateManager.Shared.State;
+        string updLabel = updState.Kind switch
+        {
+            UpdateStateKind.Available when updState.Release is not null => $"✨ 发现新版本 v{updState.Release.Version} · 点击更新",
+            UpdateStateKind.Downloading when updState.Release is not null => $"正在下载 v{updState.Release.Version} ({(int)(updState.Progress * 100)}%)...",
+            UpdateStateKind.Installing when updState.Release is not null => $"正在安装 v{updState.Release.Version}...",
+            UpdateStateKind.Checking => "正在检查更新...",
+            _ => $"检查更新 (v{UpdateManager.Shared.CurrentVersion})..."
+        };
+        string updColor = updState.Kind == UpdateStateKind.Available ? "#60A5FA" : "#E6EAF5";
+        root.Children.Add(MakeMenuItem(updLabel, updColor, () =>
+        {
+            CloseMenu();
+            OpenSettingsRequested?.Invoke(0);
+            UpdateState st = UpdateManager.Shared.State;
+            if (st.Kind == UpdateStateKind.Available && st.Release is not null)
+                _ = UpdateManager.Shared.DownloadAndInstallAsync(st.Release);
+            else
+                _ = UpdateManager.Shared.CheckForUpdatesAsync(silent: false);
+        }));
+
         root.Children.Add(MakeDivider());
         root.Children.Add(MakeMenuItem("退出 Whisper", "#FCA5A5", () =>
         {

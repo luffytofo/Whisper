@@ -176,6 +176,7 @@ private struct TopTabSegmentButton: View {
 
 public struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var updater = UpdateManager.shared
     private let engine = WhisperEngine()
     private let authPollTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
@@ -532,22 +533,112 @@ public struct SettingsView: View {
             Divider()
                 .opacity(0.22)
 
-            // Bottom Subtle Security Footer
-            HStack {
-                Label("ChaCha20-Poly1305 / SIV · Argon2id (64 MiB) · 纯本地离线硬件加密", systemImage: "lock.shield.fill")
+            // Bottom Subtle Security & Version Update Footer
+            HStack(spacing: 8) {
+                Label("ChaCha20-Poly1305 / SIV · Argon2id (64 MiB)", systemImage: "lock.shield.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
-                Spacer()
-                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0")")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                Spacer(minLength: 6)
+                footerUpdateControl
             }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var footerUpdateControl: some View {
+        switch updater.status {
+        case .idle:
+            HStack(spacing: 6) {
+                Text("v\(updater.currentVersion)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                Button("检查更新") {
+                    updater.checkForUpdates(silent: false)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            }
+            .fixedSize()
+        case .checking:
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                Text("检查更新中...")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize()
+        case .upToDate:
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.green)
+                Text("已是最新 v\(updater.currentVersion)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize()
+        case .available(let release):
+            Button {
+                updater.downloadAndInstall(release)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 10.5))
+                    Text("发现 v\(release.version) · 自动更新")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.accentColor)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+        case .downloading(let ver, let progress):
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                Text("正在下载 v\(ver) (\(Int(progress * 100))%)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .fixedSize()
+        case .installing(let ver):
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                Text("正在校验并安装 v\(ver)...")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .fixedSize()
+        case .error(let msg):
+            HStack(spacing: 6) {
+                Text(msg)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 180, alignment: .trailing)
+                Button("重试") {
+                    updater.checkForUpdates(silent: false)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+            }
+            .fixedSize()
+        }
     }
 
     // MARK: - Tab 1: Passphrase Groups (Master-Detail Sidebar + Inspector)

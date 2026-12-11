@@ -685,14 +685,40 @@
         <!-- Footer -->
         <DockPanel Grid.Row="3" Margin="2,10,2,0" LastChildFill="False">
             <TextBlock DockPanel.Dock="Left"
-                       Text="🔒 ChaCha20-Poly1305 / SIV · Argon2id (64 MiB) · 纯本地离线 DPAPI 加密"
+                       Text="🔒 ChaCha20-Poly1305 / SIV · Argon2id (64 MiB)"
                        FontSize="10.5"
-                       Foreground="#6E7891" />
-            <TextBlock x:Name="FooterVersionText"
-                       DockPanel.Dock="Right"
-                       Text="v2.0.0"
-                       FontSize="10.5"
-                       Foreground="#6E7891" />
+                       Foreground="#6E7891"
+                       VerticalAlignment="Center" />
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="FooterVersionText"
+                           Text="v2.0.0"
+                           FontSize="10.5"
+                           Foreground="#6E7891"
+                           VerticalAlignment="Center" />
+                <Button x:Name="FooterUpdateButton"
+                        Content="检查更新"
+                        Click="OnFooterUpdateClick"
+                        Margin="8,0,0,0"
+                        Padding="8,2"
+                        FontSize="10.5"
+                        Foreground="#93A3C0"
+                        Background="Transparent"
+                        BorderBrush="#2C344A"
+                        BorderThickness="1"
+                        Cursor="Hand">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="9"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </StackPanel>
         </DockPanel>
     </Grid>
 </Window>

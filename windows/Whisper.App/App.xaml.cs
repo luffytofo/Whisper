@@ -64,6 +64,12 @@ public partial class App : Application
         SyncHotKeyRegistration();
         TriggerBackgroundPrewarm();
 
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(4000);
+            await UpdateManager.Shared.CheckForUpdatesAsync(silent: true);
+        });
+
         bool startMinimized = e.Args.Any(arg =>
             string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startMinimized)

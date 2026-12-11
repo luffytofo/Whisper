@@ -35,11 +35,13 @@ public partial class SettingsWindow : Window
 
         _editingGroupId = AppSettings.Shared.SelectedProfileId;
         AppSettings.Shared.SettingsChanged += OnSettingsChanged;
+        UpdateManager.Shared.StateChanged += OnUpdateStateChanged;
 
         PreviewKeyDown += OnWindowPreviewKeyDown;
         Deactivated += (_, _) => StopHotKeyRecording();
 
         RefreshAllUi();
+        RefreshUpdateFooter(UpdateManager.Shared.State);
         SelectTab(initialTab);
     }
 
@@ -60,6 +62,7 @@ public partial class SettingsWindow : Window
             return;
         }
         AppSettings.Shared.SettingsChanged -= OnSettingsChanged;
+        UpdateManager.Shared.StateChanged -= OnUpdateStateChanged;
         base.OnClosing(e);
     }
 
@@ -731,6 +734,82 @@ public partial class SettingsWindow : Window
         {
             SystemTextBridge.CopySensitiveText(PlaygroundOutputBox.Text, autoClearSeconds: 30);
             PlaygroundStatusText.Text = "已复制结果（已开启剪贴板隐私保护，30 秒后自动清空）";
+        }
+    }
+
+    private void OnUpdateStateChanged(UpdateState state)
+    {
+        Dispatcher.BeginInvoke(() => RefreshUpdateFooter(state));
+    }
+
+    private void RefreshUpdateFooter(UpdateState state)
+    {
+        string ver = UpdateManager.Shared.CurrentVersion;
+        switch (state.Kind)
+        {
+            case UpdateStateKind.Idle:
+                FooterVersionText.Text = $"v{ver}";
+                FooterVersionText.Foreground = MakeBrush("#6E7891");
+                FooterUpdateButton.Content = "检查更新";
+                FooterUpdateButton.Background = Brushes.Transparent;
+                FooterUpdateButton.Foreground = MakeBrush("#93A3C0");
+                FooterUpdateButton.BorderBrush = MakeBrush("#2C344A");
+                FooterUpdateButton.IsEnabled = true;
+                FooterUpdateButton.Visibility = Visibility.Visible;
+                break;
+            case UpdateStateKind.Checking:
+                FooterVersionText.Text = "检查更新中...";
+                FooterVersionText.Foreground = MakeBrush("#94A3B8");
+                FooterUpdateButton.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStateKind.UpToDate:
+                FooterVersionText.Text = $"✓ 已是最新 v{ver}";
+                FooterVersionText.Foreground = MakeBrush("#34D399");
+                FooterUpdateButton.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStateKind.Available when state.Release is not null:
+                FooterVersionText.Text = $"v{ver}";
+                FooterVersionText.Foreground = MakeBrush("#6E7891");
+                FooterUpdateButton.Content = $"⬇ 发现 v{state.Release.Version} · 自动更新";
+                FooterUpdateButton.Background = MakeBrush("#2563EB");
+                FooterUpdateButton.Foreground = Brushes.White;
+                FooterUpdateButton.BorderBrush = MakeBrush("#3B82F6");
+                FooterUpdateButton.IsEnabled = true;
+                FooterUpdateButton.Visibility = Visibility.Visible;
+                break;
+            case UpdateStateKind.Downloading when state.Release is not null:
+                FooterVersionText.Text = $"正在下载 v{state.Release.Version} ({(int)(state.Progress * 100)}%)";
+                FooterVersionText.Foreground = MakeBrush("#60A5FA");
+                FooterUpdateButton.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStateKind.Installing when state.Release is not null:
+                FooterVersionText.Text = $"正在校验并安装 v{state.Release.Version}...";
+                FooterVersionText.Foreground = MakeBrush("#60A5FA");
+                FooterUpdateButton.Visibility = Visibility.Collapsed;
+                break;
+            case UpdateStateKind.Error:
+                FooterVersionText.Text = state.Message ?? "检查更新失败";
+                FooterVersionText.Foreground = MakeBrush("#F59E0B");
+                FooterUpdateButton.Content = "重试";
+                FooterUpdateButton.Background = Brushes.Transparent;
+                FooterUpdateButton.Foreground = MakeBrush("#60A5FA");
+                FooterUpdateButton.BorderBrush = MakeBrush("#2C344A");
+                FooterUpdateButton.IsEnabled = true;
+                FooterUpdateButton.Visibility = Visibility.Visible;
+                break;
+        }
+    }
+
+    private void OnFooterUpdateClick(object sender, RoutedEventArgs e)
+    {
+        UpdateState st = UpdateManager.Shared.State;
+        if (st.Kind == UpdateStateKind.Available && st.Release is not null)
+        {
+            _ = UpdateManager.Shared.DownloadAndInstallAsync(st.Release);
+        }
+        else
+        {
+            _ = UpdateManager.Shared.CheckForUpdatesAsync(silent: false);
         }
     }
 
