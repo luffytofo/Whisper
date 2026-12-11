@@ -564,7 +564,7 @@ public static class SpokenStegoCodec
 
         int persona = (style.PersonaTokenId() >= PersonaLife && style.PersonaTokenId() <= PersonaBro)
             ? style.PersonaTokenId() : PersonaLife;
-        byte[] masterKey = crypto.DeriveMasterKey(passphrase);
+        byte[] masterKey = crypto.DerivedMasterKey(passphrase);
         byte[] macKey = DeriveSivMacKey(masterKey);
 
         byte salt6 = (byte)(salt16 & 0x3F);
@@ -798,7 +798,7 @@ public static class SpokenStegoCodec
             foreach (PassphraseProfile profile in orderedProfiles)
             {
                 byte[] masterKey;
-                try { masterKey = crypto.DeriveMasterKey(profile.Passphrase); }
+                try { masterKey = crypto.DerivedMasterKey(profile.Passphrase); }
                 catch { continue; }
 
                 byte[] ksBits = KeystreamBits(masterKey, salt6, siv14, ctLen);
