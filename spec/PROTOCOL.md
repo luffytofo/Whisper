@@ -19,53 +19,39 @@
 
 ---
 
-## 2. Whisper Protocol v2：对称神经算术压缩 + `ChaCha20-SIV` + 自然口语编码
+## 2. Whisper Protocol v2.1：高频词典压缩 + 紧凑 `ChaCha20-SIV` + 词性对齐高密短口语 (`WSP2`)
 
-Whisper v2 引入冻结权重的端侧纯整数微型语言模型 **`TinyChatLM`（[whisper_talk_v1.bin](./whisper_talk_v1.bin)，`WTLM` v1 格式，约 `5.57 MiB`）**，在不降低 `64 MiB Argon2id` + `256-bit ChaCha20` 密码学强度的前提下，实现短句精简、长文近似等长的自然口语文本编码（支持 3 套人设风格：`spoken_life`、`spoken_tech`、`spoken_bro`）。
+Whisper v2.1 采用冻结词库资产 **[whisper_spoken_v2.bin](./whisper_spoken_v2.bin)（`WSP2` 格式，仅约 `75 KiB`）**，在不降低 `64 MiB Argon2id` + `256-bit ChaCha20` 密码学抗破解强度的前提下，实现全平台纯可见汉字（`0` 零宽/控制符）、`< 1 ms` 瞬时响应、极低膨胀率的自然短口语编码（支持 3 套人设风格：`spoken_life`、`spoken_tech`、`spoken_bro`）。
 
-### 2.1 零浮点纯整数 Transformer 内核 (`WTLM v1`)
+### 2.1 正向：自定界动态规划前缀压缩 (`DP Optimal Prefix Compressor`)
 
-为彻底消除不同 CPU 架构（Apple Silicon `ARM64` vs Intel/AMD `x86_64`）与不同运行时（C99 vs .NET 8 C#）在浮点融合乘加（FMA）及超越函数上的舍入分叉，`WTLM v1` **全链路禁止任何 `float` / `double` 运算**：
+按最小比特路径将任意 UTF-8 明文无损切分为以下自定界前缀码，末尾以 7-bit `<EOS> (1111111)` 结束（无需独立长度字节）：
+- `00 + 6b` (`8b`)：`TOP64` 高频中文功能字与标点；
+- `01 + 7b` (`9b`)：`T0` 128 个极高频聊天短语；
+- `10 + 11b` (`13b`)：`T1` 2,048 个通用现代汉语高频词；
+- `110 + 9b` (`12b`)：`T2` 512 个常用汉字；
+- `1110 + 12b` (`16b`)：`T3` 全量 4,096 汉字（[vocabulary_4096.txt](./vocabulary_4096.txt)）；
+- `11110 + 4b + BCD`：纯数字串（1..16 位，`~3.4 bit/位`）；
+- `111110 + 4b + 6b*L`：ASCII 字母数字串（`6 bit/字符`）；
+- `1111110 + 2b + 8b*nb`：通用原始 UTF-8 字符回退（支持任意 Emoji 与多语言 Unicode）。
 
-1. **模型结构**：`V = 4096`（`0..2` 控制符，`3` `<COMPRESS>`，`4..6` 三套口语人设符，`8..263` UTF-8 原始字节回退，`264..4095` 常用汉字与口语标点直接码点），`D = 256`，`H = 4`（`head_dim = 64`），`L = 6` 层，`FF = 640`（SwiGLU），`max_seq_len = 1024`，输入/输出词嵌入权重共享。
-2. **定点精度与查表**：
-   - 激活值统一采用 `Q7`（`int16_t`，裁剪区间 `[-8192, 8192]` / 残差流 `[-16384, 16384]`）；
-   - 线性层与词嵌入权重采用逐行对称 `Int8`（`[-127, 127]`）配合 `Q23` `int32_t` 行缩放因子：
-     `y_q7 = clamp_i16(((int64_t)dot_i32 * (int64_t)scale_q23) >> 23, -8192, 8192)`；
-   - `RMSNorm` 使用纯整数 64 位位运算平方根 `isqrt64((mean_sq + 1) << 14)`；
-   - `RoPE` 旋转位置编码、`SiLU` 激活与 `exp` 指数权重均直接读取模型文件内置的冻结定点查找表（`Q14` / `Q7` / `Q15`）。
+### 2.2 中间层：20-bit 紧凑抗盐碰撞认证加密 (`ChaCha20-SIV`)
 
-### 2.2 正向：神经算术压缩 (`[<BOS>, <COMPRESS>]`)
-
-1. 将任意 UTF-8 明文贪心切分为 `DirectChar`（`264..4095`）或 `ByteFallback`（`8 + byte`）序列，末尾附加 `<EOS> (2)`。
-2. 以 `[<BOS>, <COMPRESS>]` 预热模型，每步将有效 Token 的 `Q15` 指数权重整数归一化至总频数 $2^{20} = 1,048,576$（保底频数 `1`），通过 **48-bit Witten-Neal-Cleary 整数算术编码** 压缩为紧凑字节流 `compressedPlaintext`（日常中文约 `2.0 ~ 3.5 bits/字`）。
-
-### 2.3 中间层：抗随机盐碰撞认证加密 (`ChaCha20-SIV`)
-
-为将认证与头部开销压缩至极致（`9 ~ 10 bytes`）且确保 `16-bit` 短随机盐重复时**绝不发生流密码异或密钥流复用泄漏**：
-
-1. 生成 `16-bit` 随机盐 `saltData`（2 字节大端 `salt16`）。
-2. **48-bit SIV 合成认证标签 (`sivTag48`, 6 bytes)**：
+1. 生成 `6-bit` 随机盐 `salt6`（同句具备 64 种随机口语变化）。
+2. **14-bit SIV 合成认证标签 (`siv14`)**：
    - `macKey = HKDF-SHA256(IKM = masterKey, salt = "Whisper.v2.SpokenSIV.Salt", info = "Whisper.v2.SpokenSIV.MacKey", L = 32)`
-   - `sivTag48 = HMAC-SHA256(macKey, [uint8(personaToken)] || saltData || compressedPlaintext)[0..6]`
+   - `siv14 = BE16(HMAC-SHA256(macKey, [uint8(personaToken), salt6] || plaintextUTF8)[0..2]) & 0x3FFF`
+   - `maskedSalt6 = salt6 ^ (siv14 & 0x3F)`（用 `siv14` 混淆盐值，使输出首词均匀随机分布）。
 3. **合成密钥与 Nonce 流加密**：
-   - `derived44 = HKDF-SHA256(IKM = masterKey, salt = saltData || sivTag48, info = "Whisper.v2.SpokenSIV.EncKeyNonce", L = 44)`
-   - 取 `encKey = derived44[0..32]`，`nonce = derived44[32..44]`，执行标准 **RFC 8439 `ChaCha20`**（起始块计数器 `1`）异或加密 `compressedPlaintext` 得到等长 `ciphertext`。
-4. **紧凑变长掩码包头（`3` 或 `4` 字节）**：
-   - 令 `rawPayloadLen = 6 + ciphertext.count`（取值 `7 .. 4096`），由 `salt16` 经 SplitMix64 派生公开掩码 `mask16 = LengthMask16(salt16)`（`maskHi = mask16 >> 8`，`maskLo = mask16 & 0xFF`）。
-   - 当 `rawPayloadLen <= 127`（覆盖绝大多数日常短句与百字段落）：包头仅 **3 字节** `saltData (2B) || ((uint8(rawPayloadLen) & 0x7F) ^ maskHi)`。
-   - 当 `128 <= rawPayloadLen <= 4096`：包头为 **4 字节** `saltData (2B) || ((0x80 | uint8(rawPayloadLen >> 8)) ^ maskHi) || (uint8(rawPayloadLen & 0xFF) ^ maskLo)`。
-   - 完整 SIV 数据包 `sivPacket = header (3B/4B) || sivTag48 (6B) || ciphertext`。
+   - `derived44 = HKDF-SHA256(IKM = masterKey, salt = [salt6, siv14_hi, siv14_lo], info = "Whisper.v2.SpokenSIV20.EncKeyNonce", L = 44)`
+   - 以 `encKey = derived44[0..32]`、`nonce = derived44[32..44]` 执行标准 **RFC 8439 `ChaCha20`** 生成等长密钥流，与压缩比特流逐位异或得到 `ctBits`。
+   - 完整密文比特流：`siv14 (14b) || maskedSalt6 (6b) || ctBits`。
 
-### 2.4 反向：Settled-Bit 口语区间编码、多核分片并行与流式验签还原 (`[<BOS>, <P_PERSONA>]`)
+### 2.3 反向：4 桶词性对齐高密短口语流 (`41 bits / 8 字 = 5.125 bits/字`)
 
-1. **确定性多核分片（长文加速与无滚动截断）**：
-   - 当明文 UTF-8 长度 `<= 84` 字节时，作为单个无句号（`U+3002`）口语块编码。
-   - 当明文 UTF-8 长度 `> 84` 字节时，按 UTF-8 码点与标点边界确定性切分为约 `66` 字节的子句块（第 `i` 块子盐与尾部种子由 `SHA-256(BE16(baseSalt16) || baseTailSeed16 || LE32(i))` 派生），在多核 CPU 上并行独立执行压缩、SIV 封装与口语生成，块间以 `。`（`U+3002`，口语词表内保留禁用、句尾不带 `。`）拼接并按序流式输出。
-2. 以 `[<BOS>, personaToken]`（`4` 日常亲友 / `5` 职场技术 / `6` 兄弟闲聊）驱动同一纯整数模型（4 行寄存器分块 ARM NEON / x86 AVX2 SIMD 内核，零浮点运算）。
-3. 每步对候选口语字符施加对称反重复约束（连字阻断 + 5-gram 精确阻断 + 近 24 字软频次惩罚），通过单趟 Top-20 阈值筛选（按 `(logit DESC, tokenId ASC)` 严格全序排列，`raw_diff >= -352`），截取语法相干核（`top-p = 97%`，总频数归一化至 $2^{16} = 65,536$）。
-4. 使用 **48-bit 区间解码器** 将均匀随机的 `sivPacket` 比特流（耗尽后由 `SplitMix64(tailSeed16, salt16)` 补充尾部比特）映射为口语 Token 序列；**仅当 48-bit 编码器区间高位收敛（Settled Bits）真正达到 `targetBits` 后**，才在自然分句边界动态开放 `<EOS>` 权重，确保口语平滑收束且接收端 100% 精确还原全部数据包比特。
-5. **接收端单人设早停与多核流式还原**：接收端先按 `。` 切分并执行 `O(N)` 词表与标点合法性快筛（首尾或连续 `。` 直接 `O(1)` 排除）；在首块上按人设逐一解码并立即遍历本地口令分组校验 `sivTag48`（误判率 $2^{-48} \approx 3.55 \times 10^{-15}$），**一旦命中即锁定该人设与口令（零多余人设推理）**，随即在多核 CPU 上并行解码剩余分块并按序流式输出还原文本。
+- 词表按「主语/时间（1,024 词，10b）→ 同桶动词（4 桶 × 512 词，9b）→ 互不相交同桶名词（4 桶 × 1,024 词，12b）→ 评价/状态（1,024 词，10b）」组织，4 桶覆盖「吃喝美食 / 居家出行 / 职场数码 / 休闲社交」。
+- 完整 8 字分句承载 `41 bits`，分句间以 `，`（`0`）或空格（`1`）连接，尾句按剩余比特精确落入 `2 字 (10b) / 4 字 (20b) / 6 字 (31b) / 8 字 (41b)`，零冗余收尾。
+- 接收端执行 `O(N)` 词表反查提取比特流，按首选人设早停遍历本地口令分组解密解压，并校验 `14-bit SIV` 与合法 UTF-8 文本；全部不匹配时安全回落为普通明文。
 
 ---
 

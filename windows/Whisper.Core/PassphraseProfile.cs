@@ -36,9 +36,9 @@ public static class EncodingStyleExtensions
 
     public static int PersonaTokenId(this EncodingStyle style) => style switch
     {
-        EncodingStyle.SpokenLife => TinyChatLm.TokPLife,
-        EncodingStyle.SpokenTech => TinyChatLm.TokPTech,
-        EncodingStyle.SpokenBro => TinyChatLm.TokPBro,
+        EncodingStyle.SpokenLife => SpokenStegoCodec.PersonaLife,
+        EncodingStyle.SpokenTech => SpokenStegoCodec.PersonaTech,
+        EncodingStyle.SpokenBro => SpokenStegoCodec.PersonaBro,
         _ => 0
     };
 

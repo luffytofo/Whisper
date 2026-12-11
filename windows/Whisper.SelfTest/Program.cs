@@ -424,7 +424,7 @@ internal static class Program
                 Require(engine.Decrypt(v.Emoji, v.Passphrase) == v.Plaintext,
                     $"Vector {v.Name} Decrypt(emoji) mismatch");
 
-                Require(SpokenStegoCodec.IsModelAvailable, "SpokenStegoCodec model whisper_talk_v1.bin must be available");
+                Require(SpokenStegoCodec.IsModelAvailable, "SpokenStegoCodec lexicon whisper_spoken_v2.bin must be available");
                 byte[] spokenSaltBytes = FromHex(v.SpokenSalt16Hex);
                 ushort spokenSalt16 = (ushort)((spokenSaltBytes[0] << 8) | spokenSaltBytes[1]);
                 byte[] spokenTailSeed = FromHex(v.SpokenTailSeedHex);
@@ -485,7 +485,7 @@ internal static class Program
             swLongEnc.Stop();
             Require(encDeltas.Count >= 4, $"Expected >= 4 streaming deltas, got {encDeltas.Count}");
             Require(string.Concat(encDeltas) == longSpoken, "Streaming encryption deltas must concatenate to exact final string");
-            Require(longSpoken.Contains('。') && !longSpoken.EndsWith('。'), "Multi-chunk spoken stego must use internal '。' without trailing '。'");
+            Require(longSpoken.Length <= (int)(longEssay.Length * 2.2), $"Long essay spoken expansion must stay compact (got {longSpoken.Length} for {longEssay.Length})");
 
             var decPartials = new List<string>();
             var swLongDec = System.Diagnostics.Stopwatch.StartNew();
@@ -496,9 +496,9 @@ internal static class Program
                 onPartialDecrypted: (partial, _) => decPartials.Add(partial));
             swLongDec.Stop();
             Require(longMulti.Kind == MultiProfileAnalysisKind.Decrypted && longMulti.Match?.Plaintext == longEssay && longMulti.Match?.Profile.Id == p3.Id,
-                "Multi-core parallel spoken decryption mismatch");
-            Require(decPartials.Count >= 3 && decPartials[^1] == longEssay, "Expected progressive decrypted partials ending at full plaintext");
-            Console.WriteLine($"  ⚡ Windows Multi-Core SIMD E2E ({longEssay.Length} chars): Enc={swLongEnc.Elapsed.TotalMilliseconds:F2} ms / Dec={swLongDec.Elapsed.TotalMilliseconds:F2} ms");
+                "WSP2 spoken decryption mismatch");
+            Require(decPartials.Count >= 1 && decPartials[^1] == longEssay, "Expected decrypted partial ending at full plaintext");
+            Console.WriteLine($"  ⚡ Windows WSP2 E2E ({longEssay.Length} chars -> {longSpoken.Length} chars, {(double)longSpoken.Length / longEssay.Length:F2}x): Enc={swLongEnc.Elapsed.TotalMilliseconds:F2} ms / Dec={swLongDec.Elapsed.TotalMilliseconds:F2} ms");
 
             if (OperatingSystem.IsWindows())
             {

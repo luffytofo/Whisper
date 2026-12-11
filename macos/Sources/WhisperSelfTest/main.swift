@@ -586,8 +586,8 @@ if CommandLine.arguments.contains("--write-vectors") {
     print("  ✅ spec/test_vectors.json verified bit-for-bit!")
 }
 
-print("🔎 [9/9] Verifying Symmetric Neural Compression + ChaCha20-SIV Spoken Stego...")
-assertTrue(SpokenStegoCodec.isModelAvailable, "SpokenStegoCodec model whisper_talk_v1.bin must be available")
+print("🔎 [9/9] Verifying High-Density POS-Aligned Spoken Stego (WSP2) + ChaCha20-SIV...")
+assertTrue(SpokenStegoCodec.isModelAvailable, "SpokenStegoCodec lexicon whisper_spoken_v2.bin must be available")
 let spokenSample1 = try engine.encrypt("今晚十点1806见，别带工作手机", using: profileSpokenTech)
 let spokenSample2 = try engine.encrypt("今晚十点1806见，别带工作手机", using: profileSpokenTech)
 assertTrue(spokenSample1 != spokenSample2, "Salted spoken encryption must produce distinct sentences on repeat")
@@ -623,7 +623,7 @@ let longSpoken = try engine.encrypt(longEssay, using: profileSpokenTech, onStrea
 let longEncMs = (CFAbsoluteTimeGetCurrent() - tEnc0) * 1000.0
 assertTrue(encStreamChunks.count >= 4, "Expected >= 4 streaming encryption deltas on long essay, got \(encStreamChunks.count)")
 assertTrue(encStreamChunks.joined() == longSpoken, "Streaming encryption deltas must concatenate to exact final string")
-assertTrue(longSpoken.contains("。") && !longSpoken.hasSuffix("。"), "Multi-chunk spoken stego must use internal '。' delimiter without trailing '。'")
+assertTrue(longSpoken.count <= Int(Double(longEssay.count) * 2.2), "Long essay spoken expansion must stay compact (got \(longSpoken.count) chars for \(longEssay.count) chars)")
 
 var decPartials: [String] = []
 let tDec0 = CFAbsoluteTimeGetCurrent()
@@ -638,9 +638,9 @@ let longAnalysis = engine.analyzeForMultiProfile(
 let longDecMs = (CFAbsoluteTimeGetCurrent() - tDec0) * 1000.0
 assertTrue(
     longAnalysis == .decrypted(MatchedDecryption(plaintext: longEssay, profile: profileSpokenTech)),
-    "Multi-core parallel spoken decryption mismatch"
+    "WSP2 spoken decryption mismatch"
 )
-assertTrue(decPartials.count >= 3 && decPartials.last == longEssay, "Expected progressive decrypted partials ending at full plaintext")
+assertTrue(!decPartials.isEmpty && decPartials.last == longEssay, "Expected decrypted partial ending at full plaintext")
 
 let tShort0 = CFAbsoluteTimeGetCurrent()
 let shortSp = try engine.encrypt("今晚老地方见，别迟到！", using: profileSpokenLife)
@@ -650,7 +650,7 @@ let shortDec = engine.analyzeForMultiProfile(shortSp, profiles: allProfiles, pre
 let shortDecMs = (CFAbsoluteTimeGetCurrent() - tShortDec0) * 1000.0
 assertTrue(shortDec == .decrypted(MatchedDecryption(plaintext: "今晚老地方见，别迟到！", profile: profileSpokenLife)), "Short spoken benchmark round-trip failed")
 
-print(String(format: "  ⚡ E2E Speed: 11-char Enc=%.2f ms / Dec=%.2f ms | %d-char Multi-Core Enc=%.2f ms / Dec=%.2f ms",
-             shortEncMs, shortDecMs, longEssay.count, longEncMs, longDecMs))
+print(String(format: "  ⚡ E2E Speed: 11-char (%d chars) Enc=%.2f ms / Dec=%.2f ms | %d-char (%d chars, %.2fx) Enc=%.2f ms / Dec=%.2f ms",
+             shortSp.count, shortEncMs, shortDecMs, longEssay.count, longSpoken.count, Double(longSpoken.count) / Double(longEssay.count), longEncMs, longDecMs))
 
-print("\n🎉 All 9 Whisper v2 (ChaCha20-Poly1305 + ChaCha20-SIV + Multi-Core SIMD Neural Spoken Stego + Streaming) self-tests passed!")
+print("\n🎉 All 9 Whisper v2.1 (ChaCha20-Poly1305 + ChaCha20-SIV + High-Density WSP2 Spoken Stego + Streaming) self-tests passed!")

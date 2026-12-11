@@ -6,186 +6,531 @@ using System.Text;
 namespace Whisper.Core;
 
 /// <summary>
-/// Whisper v2 Symmetric Neural Compression + Misuse-Resistant <c>ChaCha20-SIV</c> + Multi-Core Parallel Spoken Steganography.
+/// Whisper v2.1 Lightweight High-Density POS-Aligned Spoken Steganography (<c>WSP2</c>).
 /// Bit-for-bit compatible with macOS <c>SpokenStegoCodec.swift</c>.
 /// </summary>
 public static class SpokenStegoCodec
 {
-    public const int SivTagLength = 6;
-    public const int MinHeaderLength = 3;
+    public const int PersonaLife = 4;
+    public const int PersonaTech = 5;
+    public const int PersonaBro = 6;
 
-    public const int SingleChunkMaxUtf8Bytes = 84;
-    public const int TargetChunkUtf8Bytes = 66;
-    public const int MinTailUtf8Bytes = 21;
+    private static readonly int[] AllPersonas = { PersonaLife, PersonaTech, PersonaBro };
 
     private static readonly byte[] SivMacSalt = Encoding.UTF8.GetBytes("Whisper.v2.SpokenSIV.Salt");
     private static readonly byte[] SivMacInfo = Encoding.UTF8.GetBytes("Whisper.v2.SpokenSIV.MacKey");
-    private static readonly byte[] SivEncInfo = Encoding.UTF8.GetBytes("Whisper.v2.SpokenSIV.EncKeyNonce");
+    private static readonly byte[] SivEncInfo = Encoding.UTF8.GetBytes("Whisper.v2.SpokenSIV20.EncKeyNonce");
 
-    private static readonly int[] AllPersonas =
+    private const string Alnum64Chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+    private static readonly Dictionary<int, int> Alnum64Map = BuildAlnum64Map();
+    private static readonly int[] DigitBits = { 0, 4, 7, 10, 14, 17, 20, 24, 27, 30, 34, 37, 40, 44, 47, 50, 54 };
+    private static readonly ulong[] Pow10 =
     {
-        TinyChatLm.TokPLife,
-        TinyChatLm.TokPTech,
-        TinyChatLm.TokPBro
+        1UL, 10UL, 100UL, 1_000UL, 10_000UL, 100_000UL, 1_000_000UL, 10_000_000UL,
+        100_000_000UL, 1_000_000_000UL, 10_000_000_000UL, 100_000_000_000UL,
+        1_000_000_000_000UL, 10_000_000_000_000UL, 100_000_000_000_000UL,
+        1_000_000_000_000_000UL, 10_000_000_000_000_000UL
     };
 
-    private static readonly object ModelLock = new();
-    private static TinyChatLm? _cachedModel;
+    private static Dictionary<int, int> BuildAlnum64Map()
+    {
+        var map = new Dictionary<int, int>(64);
+        for (int i = 0; i < Alnum64Chars.Length; i++)
+        {
+            map[Alnum64Chars[i]] = i;
+        }
+        return map;
+    }
+
+    private sealed class LexiconAsset
+    {
+        public readonly string[] T0;
+        public readonly string[] T1;
+        public readonly Rune[] Top64;
+        public readonly Rune[] T2;
+        public readonly Rune[] T3;
+
+        public readonly Dictionary<string, int> T0Map;
+        public readonly Dictionary<string, int> T1Map;
+        public readonly Dictionary<int, int> Top64Map;
+        public readonly Dictionary<int, int> T2Map;
+        public readonly Dictionary<int, int> T3Map;
+
+        public readonly string[] Slot0;
+        public readonly string[] Slot3;
+        public readonly string[][] Verbs;
+        public readonly string[][] Nouns;
+
+        public readonly Dictionary<string, int> Slot0Map;
+        public readonly Dictionary<string, int> Slot3Map;
+        public readonly Dictionary<string, int>[] VerbMaps;
+        public readonly Dictionary<string, (int Bucket, int Index)> NounGlobalMap;
+
+        private LexiconAsset(
+            string[] t0, string[] t1, Rune[] top64, Rune[] t2, Rune[] t3,
+            string[] slot0, string[] slot3, string[][] verbs, string[][] nouns)
+        {
+            T0 = t0; T1 = t1; Top64 = top64; T2 = t2; T3 = t3;
+            Slot0 = slot0; Slot3 = slot3; Verbs = verbs; Nouns = nouns;
+
+            T0Map = new Dictionary<string, int>(t0.Length, StringComparer.Ordinal);
+            for (int i = 0; i < t0.Length; i++) T0Map[t0[i]] = i;
+            T1Map = new Dictionary<string, int>(t1.Length, StringComparer.Ordinal);
+            for (int i = 0; i < t1.Length; i++) T1Map[t1[i]] = i;
+            Top64Map = new Dictionary<int, int>(64);
+            for (int i = 0; i < top64.Length; i++) Top64Map[top64[i].Value] = i;
+            T2Map = new Dictionary<int, int>(512);
+            for (int i = 0; i < t2.Length; i++) T2Map[t2[i].Value] = i;
+            T3Map = new Dictionary<int, int>(4096);
+            for (int i = 0; i < t3.Length; i++) T3Map[t3[i].Value] = i;
+
+            Slot0Map = new Dictionary<string, int>(1024, StringComparer.Ordinal);
+            for (int i = 0; i < slot0.Length; i++) Slot0Map[slot0[i]] = i;
+            Slot3Map = new Dictionary<string, int>(1024, StringComparer.Ordinal);
+            for (int i = 0; i < slot3.Length; i++) Slot3Map[slot3[i]] = i;
+
+            VerbMaps = new Dictionary<string, int>[4];
+            NounGlobalMap = new Dictionary<string, (int, int)>(4096, StringComparer.Ordinal);
+            for (int b = 0; b < 4; b++)
+            {
+                var vm = new Dictionary<string, int>(512, StringComparer.Ordinal);
+                for (int i = 0; i < verbs[b].Length; i++) vm[verbs[b][i]] = i;
+                VerbMaps[b] = vm;
+                for (int i = 0; i < nouns[b].Length; i++) NounGlobalMap[nouns[b][i]] = (b, i);
+            }
+        }
+
+        public static LexiconAsset? Load(byte[] bytes)
+        {
+            if (bytes.Length < 32) return null;
+            if (bytes[0] != 0x57 || bytes[1] != 0x53 || bytes[2] != 0x50 || bytes[3] != 0x32) return null;
+
+            int off = 4;
+            int ReadU32()
+            {
+                int v = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(off, 4));
+                off += 4;
+                return v;
+            }
+
+            int version = ReadU32();
+            int t0Count = ReadU32();
+            int t1Count = ReadU32();
+            int top64Count = ReadU32();
+            int t2Count = ReadU32();
+            int slot0Count = ReadU32();
+            int slot3Count = ReadU32();
+            if (version != 2 || t0Count != 128 || t1Count != 2048 || top64Count != 64 ||
+                t2Count != 512 || slot0Count != 1024 || slot3Count != 1024)
+            {
+                return null;
+            }
+
+            string[]? ReadStrList(int count)
+            {
+                var arr = new string[count];
+                for (int i = 0; i < count; i++)
+                {
+                    if (off >= bytes.Length) return null;
+                    int len = bytes[off++];
+                    if (off + len > bytes.Length) return null;
+                    arr[i] = Encoding.UTF8.GetString(bytes, off, len);
+                    off += len;
+                }
+                return arr;
+            }
+
+            string[]? t0 = ReadStrList(t0Count);
+            string[]? t1 = ReadStrList(t1Count);
+            string[]? top64Strs = ReadStrList(top64Count);
+            string[]? t2Strs = ReadStrList(t2Count);
+            string[]? slot0 = ReadStrList(slot0Count);
+            string[]? slot3 = ReadStrList(slot3Count);
+            if (t0 is null || t1 is null || top64Strs is null || t2Strs is null || slot0 is null || slot3 is null)
+            {
+                return null;
+            }
+
+            var verbs = new string[4][];
+            var nouns = new string[4][];
+            for (int b = 0; b < 4; b++)
+            {
+                string[]? vb = ReadStrList(512);
+                string[]? nb = ReadStrList(1024);
+                if (vb is null || nb is null) return null;
+                verbs[b] = vb;
+                nouns[b] = nb;
+            }
+
+            var top64 = new Rune[64];
+            for (int i = 0; i < 64; i++) top64[i] = Rune.GetRuneAt(top64Strs[i], 0);
+            var t2 = new Rune[512];
+            for (int i = 0; i < 512; i++) t2[i] = Rune.GetRuneAt(t2Strs[i], 0);
+            Rune[] t3 = HanziCodec.Vocabulary;
+            if (t3.Length != 4096) return null;
+
+            return new LexiconAsset(t0, t1, top64, t2, t3, slot0, slot3, verbs, nouns);
+        }
+    }
+
+    private static readonly object AssetLock = new();
+    private static LexiconAsset? _cachedAsset;
     private static bool _loadAttempted;
 
-    public readonly record struct CandidatePacket(int PersonaToken, byte[] Packet);
+    public static void Prewarm() => _ = GetAsset();
 
-    public static void Prewarm() => _ = GetModel();
+    public static bool IsModelAvailable => GetAsset() is not null;
 
-    public static bool IsModelAvailable => GetModel() is not null;
-
-    private static TinyChatLm? GetModel()
+    private static LexiconAsset? GetAsset()
     {
-        lock (ModelLock)
+        lock (AssetLock)
         {
-            if (_loadAttempted) return _cachedModel;
+            if (_loadAttempted) return _cachedAsset;
             _loadAttempted = true;
 
-            string? envPath = Environment.GetEnvironmentVariable("WHISPER_TALK_MODEL_PATH");
-            if (!string.IsNullOrEmpty(envPath) && File.Exists(envPath))
+            string? envPath = Environment.GetEnvironmentVariable("WHISPER_SPOKEN_ASSET_PATH");
+            if (!string.IsNullOrWhiteSpace(envPath) && File.Exists(envPath))
             {
-                _cachedModel = TinyChatLm.LoadFromBytes(File.ReadAllBytes(envPath));
-                if (_cachedModel is not null) return _cachedModel;
+                _cachedAsset = LexiconAsset.Load(File.ReadAllBytes(envPath));
+                if (_cachedAsset is not null) return _cachedAsset;
             }
 
             Assembly asm = typeof(SpokenStegoCodec).Assembly;
-            using Stream? resStream = asm.GetManifestResourceStream("Whisper.Core.whisper_talk_v1.bin");
+            using Stream? resStream = asm.GetManifestResourceStream("Whisper.Core.whisper_spoken_v2.bin");
             if (resStream is not null)
             {
                 using var ms = new MemoryStream();
                 resStream.CopyTo(ms);
-                _cachedModel = TinyChatLm.LoadFromBytes(ms.ToArray());
-                if (_cachedModel is not null) return _cachedModel;
+                _cachedAsset = LexiconAsset.Load(ms.ToArray());
+                if (_cachedAsset is not null) return _cachedAsset;
             }
 
-            string[] fallbacks =
+            string[] candidates =
             {
-                Path.Combine(AppContext.BaseDirectory, "whisper_talk_v1.bin"),
-                Path.Combine(Directory.GetCurrentDirectory(), "spec", "whisper_talk_v1.bin"),
-                Path.Combine(Directory.GetCurrentDirectory(), "..", "spec", "whisper_talk_v1.bin"),
-                Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "spec", "whisper_talk_v1.bin")
+                Path.Combine(AppContext.BaseDirectory, "whisper_spoken_v2.bin"),
+                Path.Combine(Directory.GetCurrentDirectory(), "spec", "whisper_spoken_v2.bin"),
+                Path.Combine(Directory.GetCurrentDirectory(), "..", "spec", "whisper_spoken_v2.bin"),
+                Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "spec", "whisper_spoken_v2.bin")
             };
-            foreach (string p in fallbacks)
+            foreach (string p in candidates)
             {
                 if (File.Exists(p))
                 {
-                    _cachedModel = TinyChatLm.LoadFromBytes(File.ReadAllBytes(p));
-                    if (_cachedModel is not null) return _cachedModel;
+                    _cachedAsset = LexiconAsset.Load(File.ReadAllBytes(p));
+                    if (_cachedAsset is not null) return _cachedAsset;
                 }
             }
-
             return null;
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Deterministic Cross-Platform UTF-8 Chunker & Per-Chunk Seed Derivation
-    // -------------------------------------------------------------------------
+    // ---- Bit Buffer Helpers ----
 
-    public static List<byte[]> SplitPlaintextUtf8Chunks(byte[] utf8)
+    private static void AppendBits(List<byte> bits, ulong val, int count)
     {
-        int n = utf8.Length;
-        var chunks = new List<byte[]>();
-        if (n <= SingleChunkMaxUtf8Bytes)
+        for (int i = count - 1; i >= 0; i--)
         {
-            chunks.Add(utf8);
-            return chunks;
+            bits.Add((byte)((val >> i) & 1UL));
         }
+    }
 
-        int offset = 0;
-        while (n - offset > SingleChunkMaxUtf8Bytes)
+    private static bool TryReadBits(byte[] bits, ref int pos, int count, out ulong val)
+    {
+        val = 0;
+        if (pos + count > bits.Length) return false;
+        for (int i = 0; i < count; i++)
         {
-            int cut = offset + TargetChunkUtf8Bytes;
-            while (cut > offset && (utf8[cut] & 0xC0) == 0x80)
-            {
-                cut--;
-            }
+            val = (val << 1) | bits[pos++];
+        }
+        return true;
+    }
 
-            int minScan = offset + 42;
-            int bestCut = -1;
-            int p = cut;
-            while (p >= minScan)
+    // ---- Optimal DP Prefix Compressor / Decompressor ----
+
+    private enum ActKind { C64, T0, T1, T2, T3, Digits, Alnum, RawUtf8 }
+
+    private readonly struct CompAction
+    {
+        public readonly ActKind Kind;
+        public readonly int IdOrLen;
+        public readonly ulong DigitVal;
+        public readonly int[]? AlnumIds;
+        public readonly byte[]? RawBytes;
+
+        public CompAction(ActKind kind, int idOrLen, ulong digitVal = 0, int[]? alnumIds = null, byte[]? rawBytes = null)
+        {
+            Kind = kind; IdOrLen = idOrLen; DigitVal = digitVal; AlnumIds = alnumIds; RawBytes = rawBytes;
+        }
+    }
+
+    private static byte[] CompressBits(string text, LexiconAsset asset)
+    {
+        var runes = new List<Rune>(text.Length);
+        foreach (Rune r in text.EnumerateRunes()) runes.Add(r);
+        int n = runes.Count;
+        const int inf = 1_000_000_000;
+        var dpCost = new int[n + 1];
+        Array.Fill(dpCost, inf);
+        var dpAct = new CompAction[n + 1];
+        var dpNext = new int[n + 1];
+        dpCost[n] = 7;
+
+        var subSb = new StringBuilder(16);
+        for (int i = n - 1; i >= 0; i--)
+        {
+            int maxL = Math.Min(5, n - i);
+            if (maxL >= 2)
             {
-                byte b1 = utf8[p - 1];
-                if (b1 is 0x20 or 0x0A or 0x2C or 0x2E or 0x3B)
+                subSb.Clear();
+                subSb.Append(runes[i].ToString());
+                for (int l = 2; l <= maxL; l++)
                 {
-                    bestCut = p;
-                    break;
-                }
-                if (p - 3 >= offset)
-                {
-                    byte c0 = utf8[p - 3];
-                    byte c1 = utf8[p - 2];
-                    byte c2 = utf8[p - 1];
-                    bool isCjkBreak =
-                        (c0 == 0xEF && c1 == 0xBC && (c2 == 0x8C || c2 == 0x81 || c2 == 0x9F || c2 == 0x9B)) ||
-                        (c0 == 0xE3 && c1 == 0x80 && (c2 == 0x82 || c2 == 0x81));
-                    if (isCjkBreak)
+                    subSb.Append(runes[i + l - 1].ToString());
+                    string sub = subSb.ToString();
+                    if (asset.T0Map.TryGetValue(sub, out int id0) && 9 + dpCost[i + l] < dpCost[i])
                     {
-                        bestCut = p;
-                        break;
+                        dpCost[i] = 9 + dpCost[i + l];
+                        dpAct[i] = new CompAction(ActKind.T0, id0);
+                        dpNext[i] = i + l;
+                    }
+                    if (asset.T1Map.TryGetValue(sub, out int id1) && 13 + dpCost[i + l] < dpCost[i])
+                    {
+                        dpCost[i] = 13 + dpCost[i + l];
+                        dpAct[i] = new CompAction(ActKind.T1, id1);
+                        dpNext[i] = i + l;
                     }
                 }
-                p--;
-                while (p > minScan && (utf8[p] & 0xC0) == 0x80)
+            }
+
+            int rv = runes[i].Value;
+            if (asset.Top64Map.TryGetValue(rv, out int id64) && 8 + dpCost[i + 1] < dpCost[i])
+            {
+                dpCost[i] = 8 + dpCost[i + 1];
+                dpAct[i] = new CompAction(ActKind.C64, id64);
+                dpNext[i] = i + 1;
+            }
+            if (asset.T2Map.TryGetValue(rv, out int id2) && 12 + dpCost[i + 1] < dpCost[i])
+            {
+                dpCost[i] = 12 + dpCost[i + 1];
+                dpAct[i] = new CompAction(ActKind.T2, id2);
+                dpNext[i] = i + 1;
+            }
+            if (asset.T3Map.TryGetValue(rv, out int id3) && 16 + dpCost[i + 1] < dpCost[i])
+            {
+                dpCost[i] = 16 + dpCost[i + 1];
+                dpAct[i] = new CompAction(ActKind.T3, id3);
+                dpNext[i] = i + 1;
+            }
+
+            if (rv >= 0x30 && rv <= 0x39)
+            {
+                ulong val = 0;
+                int md = 0;
+                while (md < 16 && i + md < n)
                 {
-                    p--;
+                    int dv = runes[i + md].Value;
+                    if (dv < 0x30 || dv > 0x39) break;
+                    val = val * 10UL + (ulong)(dv - 0x30);
+                    md++;
+                    int c = 9 + DigitBits[md] + dpCost[i + md];
+                    if (c < dpCost[i])
+                    {
+                        dpCost[i] = c;
+                        dpAct[i] = new CompAction(ActKind.Digits, md, val);
+                        dpNext[i] = i + md;
+                    }
                 }
             }
 
-            if (bestCut > offset)
+            if (Alnum64Map.ContainsKey(rv))
             {
-                cut = bestCut;
+                var ids = new List<int>(16);
+                int ma = 0;
+                while (ma < 16 && i + ma < n && Alnum64Map.TryGetValue(runes[i + ma].Value, out int aid))
+                {
+                    ids.Add(aid);
+                    ma++;
+                    int c = 10 + 6 * ma + dpCost[i + ma];
+                    if (c < dpCost[i])
+                    {
+                        dpCost[i] = c;
+                        dpAct[i] = new CompAction(ActKind.Alnum, ma, 0, ids.ToArray());
+                        dpNext[i] = i + ma;
+                    }
+                }
             }
 
-            if (n - cut < MinTailUtf8Bytes)
+            byte[] rb = Encoding.UTF8.GetBytes(runes[i].ToString());
+            if (rb.Length is >= 1 and <= 4)
             {
-                chunks.Add(utf8.AsSpan(offset, n - offset).ToArray());
-                offset = n;
-                break;
+                int c = 9 + 8 * rb.Length + dpCost[i + 1];
+                if (c < dpCost[i])
+                {
+                    dpCost[i] = c;
+                    dpAct[i] = new CompAction(ActKind.RawUtf8, rb.Length, 0, null, rb);
+                    dpNext[i] = i + 1;
+                }
             }
-            chunks.Add(utf8.AsSpan(offset, cut - offset).ToArray());
-            offset = cut;
         }
 
-        if (offset < n)
+        var bits = new List<byte>(dpCost[0] + 16);
+        int idx = 0;
+        while (idx < n)
         {
-            chunks.Add(utf8.AsSpan(offset, n - offset).ToArray());
+            CompAction act = dpAct[idx];
+            switch (act.Kind)
+            {
+                case ActKind.C64:
+                    AppendBits(bits, 0b00, 2); AppendBits(bits, (ulong)act.IdOrLen, 6); break;
+                case ActKind.T0:
+                    AppendBits(bits, 0b01, 2); AppendBits(bits, (ulong)act.IdOrLen, 7); break;
+                case ActKind.T1:
+                    AppendBits(bits, 0b10, 2); AppendBits(bits, (ulong)act.IdOrLen, 11); break;
+                case ActKind.T2:
+                    AppendBits(bits, 0b110, 3); AppendBits(bits, (ulong)act.IdOrLen, 9); break;
+                case ActKind.T3:
+                    AppendBits(bits, 0b1110, 4); AppendBits(bits, (ulong)act.IdOrLen, 12); break;
+                case ActKind.Digits:
+                    AppendBits(bits, 0b11110, 5); AppendBits(bits, (ulong)(act.IdOrLen - 1), 4);
+                    AppendBits(bits, act.DigitVal, DigitBits[act.IdOrLen]); break;
+                case ActKind.Alnum:
+                    AppendBits(bits, 0b111110, 6); AppendBits(bits, (ulong)(act.IdOrLen - 1), 4);
+                    foreach (int aid in act.AlnumIds!) AppendBits(bits, (ulong)aid, 6); break;
+                case ActKind.RawUtf8:
+                    AppendBits(bits, 0b1111110, 7); AppendBits(bits, (ulong)(act.IdOrLen - 1), 2);
+                    foreach (byte b in act.RawBytes!) AppendBits(bits, b, 8); break;
+            }
+            idx = dpNext[idx];
         }
-        return chunks;
+        AppendBits(bits, 0b1111111, 7); // <EOS>
+        return bits.ToArray();
     }
 
-    private static (ushort Salt16, byte[] TailSeed16) DeriveChunkSaltAndSeed(
-        ushort baseSalt16,
-        byte[] baseTailSeed16,
-        int chunkIndex)
+    private static string? DecompressBits(byte[] bits, LexiconAsset asset)
     {
-        if (chunkIndex == 0)
+        int pos = 0;
+        var sb = new StringBuilder(bits.Length / 4);
+        var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+        while (true)
         {
-            return (baseSalt16, baseTailSeed16);
+            if (!TryReadBits(bits, ref pos, 1, out ulong b0)) return null;
+            if (b0 == 0)
+            {
+                if (!TryReadBits(bits, ref pos, 1, out ulong b1)) return null;
+                if (b1 == 0)
+                {
+                    if (!TryReadBits(bits, ref pos, 6, out ulong id)) return null;
+                    sb.Append(asset.Top64[(int)id].ToString());
+                }
+                else
+                {
+                    if (!TryReadBits(bits, ref pos, 7, out ulong id)) return null;
+                    sb.Append(asset.T0[(int)id]);
+                }
+            }
+            else
+            {
+                if (!TryReadBits(bits, ref pos, 1, out ulong b1)) return null;
+                if (b1 == 0)
+                {
+                    if (!TryReadBits(bits, ref pos, 11, out ulong id)) return null;
+                    sb.Append(asset.T1[(int)id]);
+                }
+                else
+                {
+                    if (!TryReadBits(bits, ref pos, 1, out ulong b2)) return null;
+                    if (b2 == 0)
+                    {
+                        if (!TryReadBits(bits, ref pos, 9, out ulong id)) return null;
+                        sb.Append(asset.T2[(int)id].ToString());
+                    }
+                    else
+                    {
+                        if (!TryReadBits(bits, ref pos, 1, out ulong b3)) return null;
+                        if (b3 == 0)
+                        {
+                            if (!TryReadBits(bits, ref pos, 12, out ulong id)) return null;
+                            sb.Append(asset.T3[(int)id].ToString());
+                        }
+                        else
+                        {
+                            if (!TryReadBits(bits, ref pos, 1, out ulong b4)) return null;
+                            if (b4 == 0)
+                            {
+                                if (!TryReadBits(bits, ref pos, 4, out ulong lRaw)) return null;
+                                int len = (int)lRaw + 1;
+                                if (!TryReadBits(bits, ref pos, DigitBits[len], out ulong val) || val >= Pow10[len]) return null;
+                                sb.Append(val.ToString().PadLeft(len, '0'));
+                            }
+                            else
+                            {
+                                if (!TryReadBits(bits, ref pos, 1, out ulong b5)) return null;
+                                if (b5 == 0)
+                                {
+                                    if (!TryReadBits(bits, ref pos, 4, out ulong lRaw)) return null;
+                                    int len = (int)lRaw + 1;
+                                    for (int k = 0; k < len; k++)
+                                    {
+                                        if (!TryReadBits(bits, ref pos, 6, out ulong aid)) return null;
+                                        sb.Append(Alnum64Chars[(int)aid]);
+                                    }
+                                }
+                                else
+                                {
+                                    if (!TryReadBits(bits, ref pos, 1, out ulong b6)) return null;
+                                    if (b6 == 0)
+                                    {
+                                        if (!TryReadBits(bits, ref pos, 2, out ulong nbRaw)) return null;
+                                        int nb = (int)nbRaw + 1;
+                                        var rb = new byte[nb];
+                                        for (int k = 0; k < nb; k++)
+                                        {
+                                            if (!TryReadBits(bits, ref pos, 8, out ulong bv)) return null;
+                                            rb[k] = (byte)bv;
+                                        }
+                                        string ch;
+                                        try { ch = strictUtf8.GetString(rb); }
+                                        catch { return null; }
+                                        int runeCount = 0;
+                                        int firstVal = 0;
+                                        foreach (Rune r in ch.EnumerateRunes())
+                                        {
+                                            if (runeCount == 0) firstVal = r.Value;
+                                            runeCount++;
+                                        }
+                                        if (runeCount != 1) return null;
+                                        if (firstVal < 0x20 && firstVal != 0x0A && firstVal != 0x09) return null;
+                                        sb.Append(ch);
+                                    }
+                                    else
+                                    {
+                                        return sb.ToString();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-
-        Span<byte> buf = stackalloc byte[22];
-        buf[0] = (byte)((baseSalt16 >> 8) & 0xFF);
-        buf[1] = (byte)(baseSalt16 & 0xFF);
-        baseTailSeed16.AsSpan(0, 16).CopyTo(buf.Slice(2, 16));
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.Slice(18, 4), (uint)chunkIndex);
-
-        Span<byte> digest = stackalloc byte[32];
-        SHA256.HashData(buf, digest);
-        ushort derivedSalt = (ushort)((digest[0] << 8) | digest[1]);
-        byte[] derivedSeed = digest.Slice(2, 16).ToArray();
-        return (derivedSalt, derivedSeed);
     }
 
-    // -------------------------------------------------------------------------
-    // Encrypt (Multi-Core Parallel + Live Ordered Streaming)
-    // -------------------------------------------------------------------------
+    private static int PersonaSlotMask(int persona) => persona switch
+    {
+        PersonaTech => 0x155,
+        PersonaBro => 0x2AA,
+        _ => 0x000
+    };
+
+    private static int PersonaBucketXor(int persona) => persona switch
+    {
+        PersonaTech => 2,
+        PersonaBro => 3,
+        _ => 0
+    };
+
+    // ---- Encrypt ----
 
     public static string EncryptSpoken(
         string plaintext,
@@ -194,9 +539,8 @@ public static class SpokenStegoCodec
         SaltedCrypto crypto,
         Action<string>? onDelta = null)
     {
-        Span<byte> saltBytes = stackalloc byte[2];
-        RandomNumberGenerator.Fill(saltBytes);
-        ushort salt16 = (ushort)((saltBytes[0] << 8) | saltBytes[1]);
+        byte[] saltBytes = SaltedCrypto.RandomBytes(2);
+        ushort salt16 = BinaryPrimitives.ReadUInt16BigEndian(saltBytes);
         byte[] tailSeed16 = SaltedCrypto.RandomBytes(16);
         return EncryptSpokenDeterministic(plaintext, passphrase, style, salt16, tailSeed16, crypto, onDelta);
     }
@@ -206,495 +550,318 @@ public static class SpokenStegoCodec
         string passphrase,
         EncodingStyle style,
         ushort salt16,
-        ReadOnlySpan<byte> tailSeed16,
+        byte[] tailSeed16,
         SaltedCrypto crypto,
         Action<string>? onDelta = null)
     {
         if (string.IsNullOrEmpty(plaintext))
-            throw new WhisperCryptoException(WhisperCryptoErrorCode.EmptyInput);
+            throw new WhisperCryptoException("明文不能为空");
         if (tailSeed16.Length != 16)
-            throw new WhisperCryptoException(WhisperCryptoErrorCode.InvalidHeader);
+            throw new WhisperCryptoException("无效尾部种子");
 
-        TinyChatLm model = GetModel()
-            ?? throw new WhisperCryptoException(WhisperCryptoErrorCode.InvalidTextEncoding);
+        LexiconAsset asset = GetAsset()
+            ?? throw new WhisperCryptoException("未找到自然口语词库资产 whisper_spoken_v2.bin");
 
-        int persona = style.PersonaTokenId() > 0 ? style.PersonaTokenId() : TinyChatLm.TokPLife;
-        byte[] masterKey = crypto.DerivedMasterKey(passphrase);
+        int persona = (style.PersonaTokenId() >= PersonaLife && style.PersonaTokenId() <= PersonaBro)
+            ? style.PersonaTokenId() : PersonaLife;
+        byte[] masterKey = crypto.DeriveMasterKey(passphrase);
         byte[] macKey = DeriveSivMacKey(masterKey);
-        try
-        {
-            byte[] baseSeedArr = tailSeed16.ToArray();
-            byte[] plainUtf8 = Encoding.UTF8.GetBytes(plaintext);
-            List<byte[]> chunks = SplitPlaintextUtf8Chunks(plainUtf8);
 
-            if (chunks.Count == 1)
+        byte salt6 = (byte)(salt16 & 0x3F);
+        byte[] compBits = CompressBits(plaintext, asset);
+        ushort siv14 = ComputeSiv14(macKey, persona, salt6, Encoding.UTF8.GetBytes(plaintext));
+        byte maskedSalt6 = (byte)(salt6 ^ (siv14 & 0x3F));
+
+        byte[] ksBits = KeystreamBits(masterKey, salt6, siv14, compBits.Length);
+        var pktList = new List<byte>(20 + compBits.Length);
+        AppendBits(pktList, siv14, 14);
+        AppendBits(pktList, maskedSalt6, 6);
+        for (int i = 0; i < compBits.Length; i++)
+        {
+            pktList.Add((byte)(compBits[i] ^ ksBits[i]));
+        }
+        byte[] bits = pktList.ToArray();
+
+        byte[] padSeed = new byte[20];
+        Buffer.BlockCopy(tailSeed16, 0, padSeed, 0, 16);
+        padSeed[16] = (byte)(persona & 0xFF);
+        padSeed[17] = (byte)((siv14 >> 8) & 0xFF);
+        padSeed[18] = (byte)(siv14 & 0xFF);
+        padSeed[19] = maskedSalt6;
+        byte[] padHash = SHA256.HashData(padSeed);
+        var padBits = new byte[256];
+        for (int i = 0; i < 32; i++)
+        {
+            for (int shift = 7; shift >= 0; shift--)
             {
-                return EncodeSingleChunk(model, chunks[0], persona, masterKey, macKey, salt16, baseSeedArr, onDelta);
+                padBits[i * 8 + (7 - shift)] = (byte)((padHash[i] >> shift) & 1);
+            }
+        }
+
+        int pos = 0;
+        int ppos = 0;
+        int Take(int k)
+        {
+            int v = 0;
+            for (int i = 0; i < k; i++)
+            {
+                byte bit = pos < bits.Length ? bits[pos++] : padBits[(ppos++) % padBits.Length];
+                v = (v << 1) | bit;
+            }
+            return v;
+        }
+
+        int sMask = PersonaSlotMask(persona);
+        int bXor = PersonaBucketXor(persona);
+        var result = new StringBuilder((bits.Length / 4) + 16);
+        int clauseCount = 0;
+
+        while (pos < bits.Length)
+        {
+            var delta = new StringBuilder(10);
+            if (clauseCount > 0)
+            {
+                int sepBit = Take(1);
+                delta.Append(sepBit == 0 ? '，' : ' ');
+                if (pos >= bits.Length)
+                {
+                    int i3 = Take(10) ^ sMask;
+                    delta.Append(asset.Slot3[i3]);
+                    string ds = delta.ToString();
+                    result.Append(ds);
+                    onDelta?.Invoke(ds);
+                    break;
+                }
             }
 
-            int count = chunks.Count;
-            object stateLock = new();
-            string?[] results = new string?[count];
-            Exception? firstError = null;
-            bool chunk0StreamFinished = onDelta is null;
-            int nextToEmit = 1;
-
-            Parallel.For(0, count, idx =>
+            int rem = bits.Length - pos;
+            if (rem <= 10)
             {
-                lock (stateLock)
-                {
-                    if (firstError is not null) return;
-                }
-
-                var (cSalt, cSeed) = DeriveChunkSaltAndSeed(salt16, baseSeedArr, idx);
-                try
-                {
-                    Action<string>? chunkStreamCb = (idx == 0 && onDelta is not null)
-                        ? delta =>
-                        {
-                            lock (stateLock)
-                            {
-                                if (firstError is null) onDelta(delta);
-                            }
-                        }
-                        : null;
-
-                    string spokenChunk = EncodeSingleChunk(
-                        model, chunks[idx], persona, masterKey, macKey, cSalt, cSeed, chunkStreamCb);
-
-                    lock (stateLock)
-                    {
-                        results[idx] = spokenChunk;
-                        if (idx == 0)
-                        {
-                            chunk0StreamFinished = true;
-                        }
-                        if (onDelta is not null && chunk0StreamFinished && firstError is null)
-                        {
-                            while (nextToEmit < count && results[nextToEmit] is { } readyStr)
-                            {
-                                onDelta("。" + readyStr);
-                                nextToEmit++;
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    lock (stateLock)
-                    {
-                        firstError ??= ex;
-                    }
-                }
-            });
-
-            if (firstError is WhisperCryptoException wce) throw wce;
-            if (firstError is not null) throw new WhisperCryptoException(WhisperCryptoErrorCode.PayloadTooLarge);
-
-            var unwrapped = new string[count];
-            for (int i = 0; i < count; i++)
-            {
-                if (string.IsNullOrEmpty(results[i]))
-                    throw new WhisperCryptoException(WhisperCryptoErrorCode.PayloadTooLarge);
-                unwrapped[i] = results[i]!;
+                delta.Append(asset.Slot3[Take(10) ^ sMask]);
             }
-            return string.Join("。", unwrapped);
+            else if (rem <= 20)
+            {
+                int i0 = Take(10) ^ sMask;
+                int i3 = Take(10) ^ sMask;
+                delta.Append(asset.Slot0[i0]).Append(asset.Slot3[i3]);
+            }
+            else if (rem <= 31)
+            {
+                int i0 = Take(10) ^ sMask;
+                int bIdx = Take(2) ^ bXor;
+                int iv = Take(9);
+                int inoun = Take(10);
+                delta.Append(asset.Slot0[i0]).Append(asset.Verbs[bIdx][iv]).Append(asset.Nouns[bIdx][inoun]);
+            }
+            else
+            {
+                int i0 = Take(10) ^ sMask;
+                int bIdx = Take(2) ^ bXor;
+                int iv = Take(9);
+                int inoun = Take(10);
+                int i3 = Take(10) ^ sMask;
+                delta.Append(asset.Slot0[i0]).Append(asset.Verbs[bIdx][iv]).Append(asset.Nouns[bIdx][inoun]).Append(asset.Slot3[i3]);
+            }
+
+            string deltaStr = delta.ToString();
+            result.Append(deltaStr);
+            onDelta?.Invoke(deltaStr);
+            clauseCount++;
         }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(macKey);
-        }
+
+        return result.ToString();
     }
 
-    private static string EncodeSingleChunk(
-        TinyChatLm model,
-        byte[] chunkUtf8,
-        int persona,
-        byte[] masterKey,
-        byte[] macKey,
-        ushort salt16,
-        byte[] tailSeed16,
-        Action<string>? onDelta)
+    // ---- Decrypt ----
+
+    private static byte[]? ExtractBitsFromSpoken(string spokenText, int persona, LexiconAsset asset)
     {
-        byte[]? compressed = model.Compress(chunkUtf8);
-        if (compressed is null || compressed.Length == 0 || compressed.Length > 4090)
-            throw new WhisperCryptoException(WhisperCryptoErrorCode.PayloadTooLarge);
+        if (spokenText.Length < 6) return null;
 
-        byte[] saltData = { (byte)((salt16 >> 8) & 0xFF), (byte)(salt16 & 0xFF) };
-        byte[] sivTag = ComputeSivTag48(macKey, persona, saltData, compressed);
-        byte[] ciphertext = ChaCha20Xor(masterKey, saltData, sivTag, compressed);
+        var parts = new List<string>();
+        var sepBits = new List<byte>();
+        var cur = new StringBuilder(8);
 
-        ushort rawPayloadLen = (ushort)(SivTagLength + ciphertext.Length);
-        ushort mask16 = TinyChatLm.LengthMask16(salt16);
-        byte maskHi = (byte)((mask16 >> 8) & 0xFF);
-        byte maskLo = (byte)(mask16 & 0xFF);
-
-        int hdrLen = rawPayloadLen <= 127 ? 3 : 4;
-        byte[] packet = new byte[hdrLen + rawPayloadLen];
-        packet[0] = saltData[0];
-        packet[1] = saltData[1];
-        if (rawPayloadLen <= 127)
+        foreach (char ch in spokenText)
         {
-            packet[2] = (byte)((rawPayloadLen & 0x7F) ^ maskHi);
+            if (ch == '，')
+            {
+                if (cur.Length == 0) return null;
+                parts.Add(cur.ToString());
+                cur.Clear();
+                sepBits.Add(0);
+            }
+            else if (ch == ' ')
+            {
+                if (cur.Length == 0) return null;
+                parts.Add(cur.ToString());
+                cur.Clear();
+                sepBits.Add(1);
+            }
+            else
+            {
+                cur.Append(ch);
+            }
         }
-        else
+        if (cur.Length == 0) return null;
+        parts.Add(cur.ToString());
+
+        int sMask = PersonaSlotMask(persona);
+        int bXor = PersonaBucketXor(persona);
+        var bits = new List<byte>(spokenText.Length * 5 + 16);
+
+        for (int idx = 0; idx < parts.Count; idx++)
         {
-            byte hi = (byte)(0x80 | ((rawPayloadLen >> 8) & 0x7F));
-            byte lo = (byte)(rawPayloadLen & 0xFF);
-            packet[2] = (byte)(hi ^ maskHi);
-            packet[3] = (byte)(lo ^ maskLo);
+            if (idx > 0) bits.Add(sepBits[idx - 1]);
+            string part = parts[idx];
+            int len = part.Length;
+            if (len == 2)
+            {
+                if (!asset.Slot3Map.TryGetValue(part, out int raw3)) return null;
+                AppendBits(bits, (ulong)(raw3 ^ sMask), 10);
+            }
+            else if (len == 4)
+            {
+                if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
+                    !asset.Slot3Map.TryGetValue(part[2..4], out int raw3)) return null;
+                AppendBits(bits, (ulong)(raw0 ^ sMask), 10);
+                AppendBits(bits, (ulong)(raw3 ^ sMask), 10);
+            }
+            else if (len == 6)
+            {
+                if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
+                    !asset.NounGlobalMap.TryGetValue(part[4..6], out var nh) ||
+                    !asset.VerbMaps[nh.Bucket].TryGetValue(part[2..4], out int iv)) return null;
+                AppendBits(bits, (ulong)(raw0 ^ sMask), 10);
+                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 2);
+                AppendBits(bits, (ulong)iv, 9);
+                AppendBits(bits, (ulong)nh.Index, 10);
+            }
+            else if (len == 8)
+            {
+                if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
+                    !asset.NounGlobalMap.TryGetValue(part[4..6], out var nh) ||
+                    !asset.VerbMaps[nh.Bucket].TryGetValue(part[2..4], out int iv) ||
+                    !asset.Slot3Map.TryGetValue(part[6..8], out int raw3)) return null;
+                AppendBits(bits, (ulong)(raw0 ^ sMask), 10);
+                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 2);
+                AppendBits(bits, (ulong)iv, 9);
+                AppendBits(bits, (ulong)nh.Index, 10);
+                AppendBits(bits, (ulong)(raw3 ^ sMask), 10);
+            }
+            else
+            {
+                return null;
+            }
         }
-        Buffer.BlockCopy(sivTag, 0, packet, hdrLen, SivTagLength);
-        Buffer.BlockCopy(ciphertext, 0, packet, hdrLen + SivTagLength, ciphertext.Length);
 
-        string? spoken = model.EncodeSpoken(persona, packet, rawPayloadLen, tailSeed16, onDelta);
-        if (string.IsNullOrEmpty(spoken))
-            throw new WhisperCryptoException(WhisperCryptoErrorCode.PayloadTooLarge);
-
-        return spoken;
+        return bits.Count >= 27 ? bits.ToArray() : null;
     }
 
-    // -------------------------------------------------------------------------
-    // Single-Persona Early-Stop & Multi-Core Parallel Decryption
-    // -------------------------------------------------------------------------
+    public sealed record SpokenDecryptHit(string Plaintext, PassphraseProfile Profile);
 
-    public static (string Plaintext, PassphraseProfile Profile)? TryDecryptSpokenMultiCore(
+    public static SpokenDecryptHit? TryDecryptSpokenMultiCore(
         string spokenText,
         IReadOnlyList<PassphraseProfile> orderedProfiles,
         SaltedCrypto crypto,
         Action<string, PassphraseProfile>? onDelta = null)
     {
-        TinyChatLm? model = GetModel();
-        if (model is null || string.IsNullOrEmpty(spokenText) || orderedProfiles.Count == 0)
+        LexiconAsset? asset = GetAsset();
+        if (asset is null || orderedProfiles.Count == 0 || string.IsNullOrEmpty(spokenText))
             return null;
 
-        string[] rawParts = spokenText.Split('。');
-        if (rawParts.Length == 0) return null;
-
-        var partsUtf8 = new byte[rawParts.Length][];
-        for (int i = 0; i < rawParts.Length; i++)
+        var orderedPersonas = new List<int>(3);
+        int prefPersona = orderedProfiles[0].EncodingStyle.PersonaTokenId();
+        if (prefPersona >= PersonaLife && prefPersona <= PersonaBro)
         {
-            if (rawParts[i].Length == 0) return null;
-            byte[] d = Encoding.UTF8.GetBytes(rawParts[i]);
-            if (d.Length < 12 || !model.IsPlausibleSpoken(d)) return null;
-            partsUtf8[i] = d;
-        }
-
-        var preparedKeys = new List<(PassphraseProfile Profile, byte[] MasterKey, byte[] MacKey)>(orderedProfiles.Count);
-        try
-        {
-            foreach (PassphraseProfile p in orderedProfiles)
-            {
-                try
-                {
-                    byte[] mk = crypto.DerivedMasterKey(p.Passphrase);
-                    preparedKeys.Add((p, mk, DeriveSivMacKey(mk)));
-                }
-                catch
-                {
-                    // Skip invalid key entry
-                }
-            }
-            if (preparedKeys.Count == 0) return null;
-
-            int prefPersona = orderedProfiles[0].EncodingStyle.PersonaTokenId();
-            var orderedPersonas = new List<int>(3);
-            if (prefPersona >= TinyChatLm.TokPLife && prefPersona <= TinyChatLm.TokPBro)
-            {
-                orderedPersonas.Add(prefPersona);
-            }
-            foreach (int p in AllPersonas)
-            {
-                if (!orderedPersonas.Contains(p)) orderedPersonas.Add(p);
-            }
-
-            int lockedPersona = 0;
-            PassphraseProfile? lockedProfile = null;
-            byte[]? lockedMasterKey = null;
-            byte[]? lockedMacKey = null;
-            byte[]? comp0Data = null;
-
-            foreach (int persona in orderedPersonas)
-            {
-                byte[]? pkt0 = model.DecodeSpoken(persona, partsUtf8[0]);
-                if (pkt0 is null || pkt0.Length < MinHeaderLength + SivTagLength + 1)
-                    continue;
-
-                foreach (var entry in preparedKeys)
-                {
-                    byte[]? verifiedComp = VerifySivAndOpenCompressed(pkt0, persona, entry.MasterKey, entry.MacKey);
-                    if (verifiedComp is not null)
-                    {
-                        lockedPersona = persona;
-                        lockedProfile = entry.Profile;
-                        lockedMasterKey = entry.MasterKey;
-                        lockedMacKey = entry.MacKey;
-                        comp0Data = verifiedComp;
-                        break;
-                    }
-                }
-                if (lockedProfile is not null) break;
-            }
-
-            if (lockedProfile is null || lockedMasterKey is null || lockedMacKey is null || comp0Data is null)
-                return null;
-
-            PassphraseProfile matchedProfile = lockedProfile;
-            byte[] firstCompressed = comp0Data;
-
-            if (partsUtf8.Length == 1)
-            {
-                int maxOut = Math.Max(firstCompressed.Length * 12 + 256, 4096);
-                Action<string>? cb0 = onDelta is not null ? delta => onDelta(delta, matchedProfile) : null;
-                byte[]? plain0Bytes = model.Decompress(firstCompressed, maxOut, cb0);
-                if (plain0Bytes is null || plain0Bytes.Length == 0) return null;
-                return (Encoding.UTF8.GetString(plain0Bytes), matchedProfile);
-            }
-
-            int count = partsUtf8.Length;
-            object stateLock = new();
-            string?[] plainChunks = new string?[count];
-            bool failed = false;
-            bool chunk0Done = onDelta is null;
-            int nextToEmit = 1;
-
-            byte[] mkCopy = lockedMasterKey;
-            byte[] macCopy = lockedMacKey;
-            int personaCopy = lockedPersona;
-
-            Parallel.For(0, count, idx =>
-            {
-                lock (stateLock)
-                {
-                    if (failed) return;
-                }
-
-                if (idx == 0)
-                {
-                    int maxOut0 = Math.Max(firstCompressed.Length * 12 + 256, 4096);
-                    Action<string>? cb0 = onDelta is not null
-                        ? delta =>
-                        {
-                            lock (stateLock)
-                            {
-                                if (!failed) onDelta(delta, matchedProfile);
-                            }
-                        }
-                        : null;
-
-                    byte[]? p0Bytes = model.Decompress(firstCompressed, maxOut0, cb0);
-                    if (p0Bytes is null || p0Bytes.Length == 0)
-                    {
-                        lock (stateLock) { failed = true; }
-                        return;
-                    }
-                    string p0 = Encoding.UTF8.GetString(p0Bytes);
-                    lock (stateLock)
-                    {
-                        plainChunks[0] = p0;
-                        chunk0Done = true;
-                        if (onDelta is not null && !failed)
-                        {
-                            while (nextToEmit < count && plainChunks[nextToEmit] is { } ready)
-                            {
-                                onDelta(ready, matchedProfile);
-                                nextToEmit++;
-                            }
-                        }
-                    }
-                    return;
-                }
-
-                byte[]? pkt = model.DecodeSpoken(personaCopy, partsUtf8[idx]);
-                if (pkt is null || pkt.Length < MinHeaderLength + SivTagLength + 1)
-                {
-                    lock (stateLock) { failed = true; }
-                    return;
-                }
-
-                byte[]? compSlice = VerifySivAndOpenCompressed(pkt, personaCopy, mkCopy, macCopy);
-                if (compSlice is null)
-                {
-                    lock (stateLock) { failed = true; }
-                    return;
-                }
-
-                int maxOut = Math.Max(compSlice.Length * 12 + 256, 4096);
-                byte[]? plainBytes = model.Decompress(compSlice, maxOut, null);
-                if (plainBytes is null || plainBytes.Length == 0)
-                {
-                    lock (stateLock) { failed = true; }
-                    return;
-                }
-                string plainSlice = Encoding.UTF8.GetString(plainBytes);
-
-                lock (stateLock)
-                {
-                    plainChunks[idx] = plainSlice;
-                    if (onDelta is not null && chunk0Done && !failed)
-                    {
-                        while (nextToEmit < count && plainChunks[nextToEmit] is { } ready)
-                        {
-                            onDelta(ready, matchedProfile);
-                            nextToEmit++;
-                        }
-                    }
-                }
-            });
-
-            if (failed) return null;
-
-            var sb = new StringBuilder();
-            for (int i = 0; i < count; i++)
-            {
-                if (plainChunks[i] is null) return null;
-                sb.Append(plainChunks[i]);
-            }
-            return (sb.ToString(), matchedProfile);
-        }
-        finally
-        {
-            foreach (var entry in preparedKeys)
-            {
-                CryptographicOperations.ZeroMemory(entry.MacKey);
-            }
-        }
-    }
-
-    public static List<CandidatePacket> ExtractCandidatePackets(string spokenText, int preferredPersona = 0)
-    {
-        var results = new List<CandidatePacket>(3);
-        TinyChatLm? model = GetModel();
-        if (model is null || string.IsNullOrEmpty(spokenText)) return results;
-
-        string firstPart = spokenText.Split('。')[0];
-        byte[] utf8 = Encoding.UTF8.GetBytes(firstPart);
-        if (utf8.Length < 12 || !model.IsPlausibleSpoken(utf8)) return results;
-
-        var ordered = new List<int>(3);
-        if (preferredPersona >= TinyChatLm.TokPLife && preferredPersona <= TinyChatLm.TokPBro)
-        {
-            ordered.Add(preferredPersona);
+            orderedPersonas.Add(prefPersona);
         }
         foreach (int p in AllPersonas)
         {
-            if (!ordered.Contains(p)) ordered.Add(p);
+            if (!orderedPersonas.Contains(p)) orderedPersonas.Add(p);
         }
 
-        foreach (int persona in ordered)
+        foreach (int persona in orderedPersonas)
         {
-            byte[]? pkt = model.DecodeSpoken(persona, utf8);
-            if (pkt is not null && pkt.Length >= MinHeaderLength + SivTagLength + 1)
+            byte[]? extractedBits = ExtractBitsFromSpoken(spokenText, persona, asset);
+            if (extractedBits is null) continue;
+
+            ushort siv14 = 0;
+            for (int i = 0; i < 14; i++) siv14 = (ushort)((siv14 << 1) | extractedBits[i]);
+            byte maskedSalt6 = 0;
+            for (int i = 14; i < 20; i++) maskedSalt6 = (byte)((maskedSalt6 << 1) | extractedBits[i]);
+            byte salt6 = (byte)(maskedSalt6 ^ (siv14 & 0x3F));
+
+            int ctLen = extractedBits.Length - 20;
+            var decBits = new byte[ctLen];
+
+            foreach (PassphraseProfile profile in orderedProfiles)
             {
-                results.Add(new CandidatePacket(persona, pkt));
+                byte[] masterKey;
+                try { masterKey = crypto.DeriveMasterKey(profile.Passphrase); }
+                catch { continue; }
+
+                byte[] ksBits = KeystreamBits(masterKey, salt6, siv14, ctLen);
+                for (int i = 0; i < ctLen; i++)
+                {
+                    decBits[i] = (byte)(extractedBits[20 + i] ^ ksBits[i]);
+                }
+
+                string? plain = DecompressBits(decBits, asset);
+                if (string.IsNullOrEmpty(plain)) continue;
+
+                byte[] macKey = DeriveSivMacKey(masterKey);
+                ushort expectedSiv = ComputeSiv14(macKey, persona, salt6, Encoding.UTF8.GetBytes(plain));
+                if (expectedSiv == siv14)
+                {
+                    onDelta?.Invoke(plain, profile);
+                    return new SpokenDecryptHit(plain, profile);
+                }
             }
         }
-        return results;
+        return null;
     }
 
-    public static string DecryptPacket(
-        CandidatePacket candidate,
-        string passphrase,
-        SaltedCrypto crypto)
-    {
-        TinyChatLm model = GetModel()
-            ?? throw new WhisperCryptoException(WhisperCryptoErrorCode.InvalidTextEncoding);
-
-        byte[] masterKey = crypto.DerivedMasterKey(passphrase);
-        byte[] macKey = DeriveSivMacKey(masterKey);
-        try
-        {
-            byte[]? comp = VerifySivAndOpenCompressed(candidate.Packet, candidate.PersonaToken, masterKey, macKey);
-            if (comp is null)
-                throw new WhisperCryptoException(WhisperCryptoErrorCode.AuthenticationFailed);
-
-            int maxOut = Math.Max(comp.Length * 12 + 256, 4096);
-            byte[]? plainUtf8 = model.Decompress(comp, maxOut, null);
-            if (plainUtf8 is null || plainUtf8.Length == 0)
-                throw new WhisperCryptoException(WhisperCryptoErrorCode.DecompressionFailed);
-
-            return Encoding.UTF8.GetString(plainUtf8);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(macKey);
-        }
-    }
-
-    private static byte[]? VerifySivAndOpenCompressed(
-        byte[] pkt,
-        int personaToken,
-        byte[] masterKey,
-        byte[] macKey)
-    {
-        if (pkt.Length < MinHeaderLength + SivTagLength + 1) return null;
-
-        ushort salt16 = (ushort)((pkt[0] << 8) | pkt[1]);
-        ushort mask16 = TinyChatLm.LengthMask16(salt16);
-        byte b2 = (byte)(pkt[2] ^ (byte)((mask16 >> 8) & 0xFF));
-        int hdrLen = (b2 & 0x80) == 0 ? 3 : 4;
-        if (pkt.Length < hdrLen + SivTagLength + 1) return null;
-
-        ReadOnlySpan<byte> saltData = pkt.AsSpan(0, 2);
-        ReadOnlySpan<byte> sivTag = pkt.AsSpan(hdrLen, SivTagLength);
-        ReadOnlySpan<byte> ciphertext = pkt.AsSpan(hdrLen + SivTagLength);
-
-        byte[] candidateCompressed = ChaCha20Xor(masterKey, saltData, sivTag, ciphertext);
-        byte[] expectedTag = ComputeSivTag48(macKey, personaToken, saltData, candidateCompressed);
-
-        return CryptographicOperations.FixedTimeEquals(expectedTag, sivTag) ? candidateCompressed : null;
-    }
+    // ---- Cryptographic Primitives (HKDF-SHA256 + HMAC-SHA256-14 + RFC 8439 ChaCha20) ----
 
     private static byte[] DeriveSivMacKey(byte[] masterKey) =>
-        HKDF.DeriveKey(
-            HashAlgorithmName.SHA256,
-            ikm: masterKey,
-            outputLength: 32,
-            salt: SivMacSalt,
-            info: SivMacInfo);
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, masterKey, 32, SivMacSalt, SivMacInfo);
 
-    private static byte[] ComputeSivTag48(
-        byte[] macKey,
-        int personaToken,
-        ReadOnlySpan<byte> saltData,
-        ReadOnlySpan<byte> compressedPlaintext)
+    private static ushort ComputeSiv14(byte[] macKey, int personaToken, byte salt6, byte[] plaintextUtf8)
     {
-        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, macKey);
-        Span<byte> pByte = stackalloc byte[1] { (byte)(personaToken & 0xFF) };
-        hmac.AppendData(pByte);
-        hmac.AppendData(saltData);
-        hmac.AppendData(compressedPlaintext);
-        byte[] full = hmac.GetHashAndReset();
-        return full.AsSpan(0, SivTagLength).ToArray();
+        using var hmac = new HMACSHA256(macKey);
+        byte[] buf = new byte[2 + plaintextUtf8.Length];
+        buf[0] = (byte)(personaToken & 0xFF);
+        buf[1] = salt6;
+        Buffer.BlockCopy(plaintextUtf8, 0, buf, 2, plaintextUtf8.Length);
+        byte[] full = hmac.ComputeHash(buf);
+        ushort raw16 = BinaryPrimitives.ReadUInt16BigEndian(full.AsSpan(0, 2));
+        return (ushort)(raw16 & 0x3FFF);
     }
 
-    private static byte[] ChaCha20Xor(
-        byte[] masterKey,
-        ReadOnlySpan<byte> saltData,
-        ReadOnlySpan<byte> sivTag48,
-        ReadOnlySpan<byte> input)
+    private static byte[] KeystreamBits(byte[] masterKey, byte salt6, ushort siv14, int bitCount)
     {
-        byte[] hkdfSalt = new byte[8];
-        saltData.CopyTo(hkdfSalt.AsSpan(0, 2));
-        sivTag48.CopyTo(hkdfSalt.AsSpan(2, 6));
+        int byteLen = (bitCount + 7) / 8;
+        byte[] hkdfSalt = { salt6, (byte)((siv14 >> 8) & 0xFF), (byte)(siv14 & 0xFF) };
+        byte[] derived = HKDF.DeriveKey(HashAlgorithmName.SHA256, masterKey, 44, hkdfSalt, SivEncInfo);
+        byte[] encKey = derived[..32];
+        byte[] nonce = derived[32..44];
+        byte[] zeros = new byte[byteLen];
+        byte[] ksBytes = new byte[byteLen];
+        byte[] dummyTag = new byte[16];
+        using var aead = new ChaCha20Poly1305(encKey);
+        aead.Encrypt(nonce, zeros, ksBytes, dummyTag);
 
-        byte[] derived = HKDF.DeriveKey(
-            HashAlgorithmName.SHA256,
-            ikm: masterKey,
-            outputLength: 44,
-            salt: hkdfSalt,
-            info: SivEncInfo);
-
-        try
+        var bits = new byte[bitCount];
+        int bi = 0;
+        for (int i = 0; i < ksBytes.Length && bi < bitCount; i++)
         {
-            ReadOnlySpan<byte> encKey = derived.AsSpan(0, 32);
-            ReadOnlySpan<byte> nonce = derived.AsSpan(32, 12);
-            var (ct, _) = ChaCha20Poly1305Engine.Seal(encKey, nonce, input, ReadOnlySpan<byte>.Empty);
-            return ct;
+            byte b = ksBytes[i];
+            for (int shift = 7; shift >= 0 && bi < bitCount; shift--)
+            {
+                bits[bi++] = (byte)((b >> shift) & 1);
+            }
         }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(derived);
-        }
+        return bits;
     }
 }

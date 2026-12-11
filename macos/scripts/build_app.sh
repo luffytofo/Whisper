@@ -7,7 +7,7 @@ APP_NAME="Whisper"
 APP_BUNDLE="${REPO_ROOT}/dist/${APP_NAME}.app"
 ICON_PATH="${MACOS_DIR}/Resources/AppIcon.icns"
 APP_VERSION="${APP_VERSION:-2.0.0}"
-MODEL_BIN_PATH="${REPO_ROOT}/spec/whisper_talk_v1.bin"
+MODEL_BIN_PATH="${REPO_ROOT}/spec/whisper_spoken_v2.bin"
 
 if [[ ! -f "${ICON_PATH}" ]]; then
     echo "🎨 Generating AppIcon.icns..."
@@ -41,9 +41,9 @@ fi
 chmod +x "${APP_BUNDLE}/Contents/MacOS/Whisper"
 cp "${ICON_PATH}" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 if [[ -f "${MODEL_BIN_PATH}" ]]; then
-    cp "${MODEL_BIN_PATH}" "${APP_BUNDLE}/Contents/Resources/whisper_talk_v1.bin"
+    cp "${MODEL_BIN_PATH}" "${APP_BUNDLE}/Contents/Resources/whisper_spoken_v2.bin"
 else
-    echo "❌ Missing required neural spoken model: ${MODEL_BIN_PATH}" >&2
+    echo "❌ Missing required spoken lexicon asset: ${MODEL_BIN_PATH}" >&2
     exit 1
 fi
 
