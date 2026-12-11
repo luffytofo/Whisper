@@ -1,4 +1,8 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Text;
 
 namespace Whisper.Core;
@@ -522,16 +526,76 @@ public sealed class TinyChatLm
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int DotSbyteShort(sbyte[] w, int rowBase, short[] xQ7, int len)
+    {
+        int i = 0;
+        int acc = 0;
+        ref sbyte wRowRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(w), rowBase);
+        ref short xRef = ref MemoryMarshal.GetArrayDataReference(xQ7);
+
+        if (Avx2.IsSupported)
+        {
+            if (len >= 32)
+            {
+                Vector256<int> acc0 = Vector256<int>.Zero;
+                Vector256<int> acc1 = Vector256<int>.Zero;
+                for (; i <= len - 32; i += 32)
+                {
+                    Vector128<sbyte> w8a = Vector128.LoadUnsafe(ref wRowRef, (nuint)i);
+                    Vector256<short> w16a = Avx2.ConvertToVector256Int16(w8a);
+                    Vector256<short> x16a = Vector256.LoadUnsafe(ref xRef, (nuint)i);
+                    acc0 = Avx2.Add(acc0, Avx2.MultiplyAddAdjacent(w16a, x16a));
+
+                    Vector128<sbyte> w8b = Vector128.LoadUnsafe(ref wRowRef, (nuint)(i + 16));
+                    Vector256<short> w16b = Avx2.ConvertToVector256Int16(w8b);
+                    Vector256<short> x16b = Vector256.LoadUnsafe(ref xRef, (nuint)(i + 16));
+                    acc1 = Avx2.Add(acc1, Avx2.MultiplyAddAdjacent(w16b, x16b));
+                }
+                acc = Vector256.Sum(Avx2.Add(acc0, acc1));
+            }
+            if (i <= len - 16)
+            {
+                Vector128<sbyte> w8 = Vector128.LoadUnsafe(ref wRowRef, (nuint)i);
+                Vector256<short> w16 = Avx2.ConvertToVector256Int16(w8);
+                Vector256<short> x16 = Vector256.LoadUnsafe(ref xRef, (nuint)i);
+                acc += Vector256.Sum(Avx2.MultiplyAddAdjacent(w16, x16));
+                i += 16;
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && len >= 16)
+        {
+            Vector128<int> vAcc = Vector128<int>.Zero;
+            for (; i <= len - 16; i += 16)
+            {
+                Vector128<sbyte> w8 = Vector128.LoadUnsafe(ref wRowRef, (nuint)i);
+                (Vector128<short> wLo, Vector128<short> wHi) = Vector128.Widen(w8);
+                Vector128<short> xLo = Vector128.LoadUnsafe(ref xRef, (nuint)i);
+                Vector128<short> xHi = Vector128.LoadUnsafe(ref xRef, (nuint)(i + 8));
+
+                (Vector128<int> wLo0, Vector128<int> wLo1) = Vector128.Widen(wLo);
+                (Vector128<int> xLo0, Vector128<int> xLo1) = Vector128.Widen(xLo);
+                vAcc += wLo0 * xLo0 + wLo1 * xLo1;
+
+                (Vector128<int> wHi0, Vector128<int> wHi1) = Vector128.Widen(wHi);
+                (Vector128<int> xHi0, Vector128<int> xHi1) = Vector128.Widen(xHi);
+                vAcc += wHi0 * xHi0 + wHi1 * xHi1;
+            }
+            acc += Vector128.Sum(vAcc);
+        }
+
+        for (; i < len; i++)
+        {
+            acc += Unsafe.Add(ref wRowRef, i) * Unsafe.Add(ref xRef, i);
+        }
+        return acc;
+    }
+
     private static void MatVecQ7(short[] dst, sbyte[] w, int[] scaleQ23, short[] xQ7, int outDim, int inDim)
     {
         for (int o = 0; o < outDim; o++)
         {
-            int rowBase = o * inDim;
-            int acc = 0;
-            for (int i = 0; i < inDim; i++)
-            {
-                acc += w[rowBase + i] * xQ7[i];
-            }
+            int acc = DotSbyteShort(w, o * inDim, xQ7, inDim);
             long prod = (long)acc * scaleQ23[o];
             int yQ7 = (int)(prod >> 23);
             dst[o] = ClampI16(yQ7, -8192, 8192);
@@ -620,14 +684,20 @@ public sealed class TinyChatLm
                 }
                 if (sumW == 0) sumW = 1;
 
+                Span<long> vAcc = stackalloc long[ExpectedHeadDim];
+                vAcc.Clear();
+                for (int t = 0; t <= pos; t++)
+                {
+                    long wt = ctx.Weights[t];
+                    int vtBase = layerCacheOffset + t * D + off;
+                    for (int d = 0; d < HD; d++)
+                    {
+                        vAcc[d] += wt * ctx.VCache[vtBase + d];
+                    }
+                }
                 for (int d = 0; d < HD; d++)
                 {
-                    long acc = 0;
-                    for (int t = 0; t <= pos; t++)
-                    {
-                        acc += (long)ctx.Weights[t] * ctx.VCache[layerCacheOffset + t * D + off + d];
-                    }
-                    ctx.AttOut[off + d] = ClampI16((int)(acc / (long)sumW), -8192, 8192);
+                    ctx.AttOut[off + d] = ClampI16((int)(vAcc[d] / (long)sumW), -8192, 8192);
                 }
             }
 
@@ -664,12 +734,7 @@ public sealed class TinyChatLm
                     logitsOut[t] = -1000000;
                     continue;
                 }
-                int rowBase = t * D;
-                int acc = 0;
-                for (int d = 0; d < D; d++)
-                {
-                    acc += _tokEmbW[rowBase + d] * ctx.Xb[d];
-                }
+                int acc = DotSbyteShort(_tokEmbW, t * D, ctx.Xb, D);
                 logitsOut[t] = (int)(((long)acc * _tokEmbScale[t]) >> 23);
             }
         }

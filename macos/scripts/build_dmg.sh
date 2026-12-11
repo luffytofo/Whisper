@@ -68,6 +68,7 @@ RW_DMG="${WORK_DIR}/Whisper-rw.dmg"
 MOUNTED=1
 
 mkdir -p "${MOUNT_POINT}/.background"
+touch "${MOUNT_POINT}/.metadata_never_index"
 cp "${BG_TIFF}" "${MOUNT_POINT}/.background/background.tiff"
 cp "${MACOS_DIR}/Resources/AppIcon.icns" "${MOUNT_POINT}/.VolumeIcon.icns"
 ditto "${APP_BUNDLE}" "${MOUNT_POINT}/Whisper.app"
@@ -90,12 +91,24 @@ detach_volume "${MOUNT_POINT}"
 MOUNTED=0
 
 mkdir -p "$(dirname "${DMG_PATH}")"
-rm -f "${DMG_PATH}"
-/usr/bin/hdiutil convert \
-    "${RW_DMG}" \
-    -format UDZO \
-    -imagekey zlib-level=9 \
-    -ov \
-    -o "${DMG_PATH}" >/dev/null
+CONVERTED=0
+for attempt in 1 2 3 4 5 6; do
+    rm -f "${DMG_PATH}"
+    if /usr/bin/hdiutil convert \
+        "${RW_DMG}" \
+        -format UDZO \
+        -imagekey zlib-level=9 \
+        -ov \
+        -o "${DMG_PATH}" >/dev/null; then
+        CONVERTED=1
+        break
+    fi
+    echo "⏳ Waiting for diskimages-helper to release RW image (attempt ${attempt}/6)..."
+    sleep 2
+done
+if [[ "${CONVERTED}" != "1" ]]; then
+    echo "❌ Failed to convert ${RW_DMG} to UDZO DMG after 6 attempts" >&2
+    exit 1
+fi
 
 echo "✅ Styled DMG installer ready at: ${DMG_PATH}"
