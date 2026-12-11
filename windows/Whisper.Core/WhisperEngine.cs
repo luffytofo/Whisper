@@ -62,19 +62,20 @@ public sealed class WhisperEngine
         _crypto.PrewarmPassphrases(distinct);
     }
 
-    public string Encrypt(string plaintext, PassphraseProfile profile) =>
-        Encrypt(plaintext, profile.Passphrase, profile.EncodingStyle);
+    public string Encrypt(string plaintext, PassphraseProfile profile, Action<string>? onStreamDelta = null) =>
+        Encrypt(plaintext, profile.Passphrase, profile.EncodingStyle, onStreamDelta);
 
     public string Encrypt(
         string plaintext,
         string passphrase = SaltedCrypto.DefaultPassphrase,
         bool hideDotPrefix = false) =>
-        Encrypt(plaintext, passphrase, hideDotPrefix ? EncodingStyle.HanziStealth : EncodingStyle.HanziDot);
+        Encrypt(plaintext, passphrase, hideDotPrefix ? EncodingStyle.HanziStealth : EncodingStyle.HanziDot, null);
 
     public string Encrypt(
         string plaintext,
         string passphrase,
-        EncodingStyle style)
+        EncodingStyle style,
+        Action<string>? onStreamDelta = null)
     {
         if (string.IsNullOrWhiteSpace(plaintext))
             throw new WhisperCryptoException(WhisperCryptoErrorCode.EmptyInput);
@@ -90,26 +91,31 @@ public sealed class WhisperEngine
                 case MessageSegmentKind.Mention:
                 case MessageSegmentKind.Newline:
                     outSb.Append(seg.Content);
+                    if (seg.Content.Length > 0) onStreamDelta?.Invoke(seg.Content);
                     break;
                 case MessageSegmentKind.Text:
                     var (leadWs, core, trailWs) = SplitOuterWhitespace(seg.Content);
                     if (core.Length == 0)
                     {
                         outSb.Append(seg.Content);
+                        if (seg.Content.Length > 0) onStreamDelta?.Invoke(seg.Content);
                     }
                     else if (style.IsSpokenStyle())
                     {
                         outSb.Append(leadWs);
-                        outSb.Append(SpokenStegoCodec.EncryptSpoken(core, passphrase, style, _crypto));
+                        if (leadWs.Length > 0) onStreamDelta?.Invoke(leadWs);
+                        string spoken = SpokenStegoCodec.EncryptSpoken(core, passphrase, style, _crypto, onStreamDelta);
+                        outSb.Append(spoken);
                         outSb.Append(trailWs);
+                        if (trailWs.Length > 0) onStreamDelta?.Invoke(trailWs);
                         encryptedChunks++;
                     }
                     else
                     {
                         SaltedBitStream stream = _crypto.EncryptToBitStream(core, passphrase);
-                        outSb.Append(leadWs);
-                        outSb.Append(DisguiseCodec.Encode(stream, style));
-                        outSb.Append(trailWs);
+                        string piece = leadWs + DisguiseCodec.Encode(stream, style) + trailWs;
+                        outSb.Append(piece);
+                        if (piece.Length > 0) onStreamDelta?.Invoke(piece);
                         encryptedChunks++;
                     }
                     break;
@@ -150,11 +156,10 @@ public sealed class WhisperEngine
                 case DisguiseAnalysisKind.ExplicitInvalid:
                     throw new WhisperCryptoException(WhisperCryptoErrorCode.TruncatedData);
                 case DisguiseAnalysisKind.NotCiphertext:
-                    foreach (var cand in SpokenStegoCodec.ExtractCandidatePackets(core))
-                    {
-                        _ = SpokenStegoCodec.DecryptPacket(cand, passphrase, _crypto);
-                    }
-                    break;
+                    var tempProf = new PassphraseProfile(Guid.NewGuid(), "Decrypt", passphrase, EncodingStyle.SpokenLife);
+                    if (SpokenStegoCodec.TryDecryptSpokenMultiCore(core, new[] { tempProf }, _crypto) is not null)
+                        break;
+                    throw new WhisperCryptoException(WhisperCryptoErrorCode.AuthenticationFailed);
             }
         }
         throw new WhisperCryptoException(WhisperCryptoErrorCode.InvalidHeader);
@@ -173,13 +178,15 @@ public sealed class WhisperEngine
     public SmartTransformResult SmartTransform(
         string selectedText,
         string passphrase,
-        EncodingStyle style) =>
-        SmartAnalyzeAndTransform(selectedText, passphrase, style, allowEncryptPlaintext: true);
+        EncodingStyle style,
+        Action<string>? onStreamText = null) =>
+        SmartAnalyzeAndTransform(selectedText, passphrase, style, allowEncryptPlaintext: true, onStreamText: onStreamText);
 
     public MultiProfileAnalysis AnalyzeForMultiProfile(
         string selectedText,
         IReadOnlyList<PassphraseProfile> profiles,
-        Guid? preferredProfileId = null)
+        Guid? preferredProfileId = null,
+        Action<string, PassphraseProfile>? onPartialDecrypted = null)
     {
         if (string.IsNullOrWhiteSpace(selectedText))
             return MultiProfileAnalysis.Error("请先选中一段文字，再按快捷键");
@@ -264,6 +271,7 @@ public sealed class WhisperEngine
                                 firstMatchedProfile ??= matchedProfile;
                                 decryptedCount++;
                                 evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, matchedPlain, trailWs));
+                                onPartialDecrypted?.Invoke(AssembleDecryptedDisplay(evaluated), firstMatchedProfile);
                             }
                             else
                             {
@@ -298,8 +306,9 @@ public sealed class WhisperEngine
                                 firstMatchedProfile ??= matchedProfile;
                                 decryptedCount++;
                                 evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, matchedPlain, trailWs));
+                                onPartialDecrypted?.Invoke(AssembleDecryptedDisplay(evaluated), firstMatchedProfile);
                             }
-                            else if (TryDecryptSpokenMulti(core, orderedProfiles) is { } spokenHit)
+                            else if (TryDecryptSpokenMulti(core, orderedProfiles, evaluated, leadWs, onPartialDecrypted) is { } spokenHit)
                             {
                                 firstMatchedProfile ??= spokenHit.Profile;
                                 decryptedCount++;
@@ -313,7 +322,7 @@ public sealed class WhisperEngine
                             break;
                         }
                         case DisguiseAnalysisKind.NotCiphertext:
-                            if (TryDecryptSpokenMulti(core, orderedProfiles) is { } spokenMatch)
+                            if (TryDecryptSpokenMulti(core, orderedProfiles, evaluated, leadWs, onPartialDecrypted) is { } spokenMatch)
                             {
                                 firstMatchedProfile ??= spokenMatch.Profile;
                                 decryptedCount++;
@@ -355,7 +364,8 @@ public sealed class WhisperEngine
         string selectedText,
         string passphrase,
         EncodingStyle style,
-        bool allowEncryptPlaintext)
+        bool allowEncryptPlaintext,
+        Action<string>? onStreamText = null)
     {
         if (string.IsNullOrWhiteSpace(selectedText))
             return new SmartTransformResult(SmartTransformKind.Error, "请先选中一段文字，再按快捷键");
@@ -410,10 +420,11 @@ public sealed class WhisperEngine
                                 string plain = _crypto.DecryptFromBitStream(analysis.Stream!, passphrase);
                                 decryptedCount++;
                                 evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, plain, trailWs));
+                                onStreamText?.Invoke(AssembleDecryptedDisplay(evaluated));
                             }
                             catch
                             {
-                                if (TryDecryptSpokenSingle(core, passphrase, style) is { } spokenPlain)
+                                if (TryDecryptSpokenSingle(core, passphrase, style, evaluated, leadWs, onStreamText) is { } spokenPlain)
                                 {
                                     decryptedCount++;
                                     evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, spokenPlain, trailWs));
@@ -427,7 +438,7 @@ public sealed class WhisperEngine
                             break;
 
                         case DisguiseAnalysisKind.NotCiphertext:
-                            if (TryDecryptSpokenSingle(core, passphrase, style) is { } spPlain)
+                            if (TryDecryptSpokenSingle(core, passphrase, style, evaluated, leadWs, onStreamText) is { } spPlain)
                             {
                                 decryptedCount++;
                                 evaluated.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, spPlain, trailWs));
@@ -473,19 +484,37 @@ public sealed class WhisperEngine
                     case TokenKind.Newline:
                     case TokenKind.Whitespace:
                         outSb.Append(tok.Part1);
+                        onStreamText?.Invoke(outSb.ToString());
                         break;
                     case TokenKind.Plaintext:
                         outSb.Append(tok.Part1);
+                        if (tok.Part1.Length > 0) onStreamText?.Invoke(outSb.ToString());
                         if (style.IsSpokenStyle())
                         {
-                            outSb.Append(SpokenStegoCodec.EncryptSpoken(tok.Part2, passphrase, style, _crypto));
+                            string basePrefix = outSb.ToString();
+                            var streamAccum = new StringBuilder(basePrefix);
+                            string spoken = SpokenStegoCodec.EncryptSpoken(
+                                tok.Part2,
+                                passphrase,
+                                style,
+                                _crypto,
+                                onStreamText is not null
+                                    ? delta =>
+                                    {
+                                        streamAccum.Append(delta);
+                                        onStreamText(streamAccum.ToString());
+                                    }
+                                    : null);
+                            outSb.Append(spoken);
                         }
                         else
                         {
                             SaltedBitStream stream = _crypto.EncryptToBitStream(tok.Part2, passphrase);
                             outSb.Append(DisguiseCodec.Encode(stream, style));
+                            onStreamText?.Invoke(outSb.ToString());
                         }
                         outSb.Append(tok.Part3);
+                        if (tok.Part3.Length > 0) onStreamText?.Invoke(outSb.ToString());
                         break;
                 }
             }
@@ -537,45 +566,51 @@ public sealed class WhisperEngine
         return sb.ToString();
     }
 
-    private MatchedDecryption? TryDecryptSpokenMulti(string core, IReadOnlyList<PassphraseProfile> orderedProfiles)
+    private MatchedDecryption? TryDecryptSpokenMulti(
+        string core,
+        IReadOnlyList<PassphraseProfile> orderedProfiles,
+        List<EvaluatedToken> priorTokens,
+        string leadWs,
+        Action<string, PassphraseProfile>? onPartialDecrypted)
     {
-        int prefPersona = orderedProfiles.Count > 0 ? orderedProfiles[0].EncodingStyle.PersonaTokenId() : 0;
-        var candidates = SpokenStegoCodec.ExtractCandidatePackets(core, prefPersona);
-        if (candidates.Count == 0) return null;
-
-        foreach (var cand in candidates)
-        {
-            foreach (PassphraseProfile profile in orderedProfiles)
+        var accumSeg = new StringBuilder();
+        Action<string, PassphraseProfile>? streamCb = onPartialDecrypted is not null
+            ? (delta, prof) =>
             {
-                try
-                {
-                    string plain = SpokenStegoCodec.DecryptPacket(cand, profile.Passphrase, _crypto);
-                    return new MatchedDecryption(plain, profile);
-                }
-                catch
-                {
-                    // Next profile
-                }
+                accumSeg.Append(delta);
+                var temp = new List<EvaluatedToken>(priorTokens.Count + 1);
+                temp.AddRange(priorTokens);
+                temp.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, accumSeg.ToString(), ""));
+                onPartialDecrypted(AssembleDecryptedDisplay(temp), prof);
             }
-        }
-        return null;
+            : null;
+
+        var hit = SpokenStegoCodec.TryDecryptSpokenMultiCore(core, orderedProfiles, _crypto, streamCb);
+        return hit is null ? null : new MatchedDecryption(hit.Value.Plaintext, hit.Value.Profile);
     }
 
-    private string? TryDecryptSpokenSingle(string core, string passphrase, EncodingStyle preferredStyle)
+    private string? TryDecryptSpokenSingle(
+        string core,
+        string passphrase,
+        EncodingStyle preferredStyle,
+        List<EvaluatedToken> priorTokens,
+        string leadWs,
+        Action<string>? onStreamText)
     {
-        var candidates = SpokenStegoCodec.ExtractCandidatePackets(core, preferredStyle.PersonaTokenId());
-        foreach (var cand in candidates)
-        {
-            try
+        var tempProf = new PassphraseProfile(Guid.NewGuid(), "Single", passphrase, preferredStyle);
+        var accumSeg = new StringBuilder();
+        Action<string, PassphraseProfile>? streamCb = onStreamText is not null
+            ? (delta, _) =>
             {
-                return SpokenStegoCodec.DecryptPacket(cand, passphrase, _crypto);
+                accumSeg.Append(delta);
+                var temp = new List<EvaluatedToken>(priorTokens.Count + 1);
+                temp.AddRange(priorTokens);
+                temp.Add(new EvaluatedToken(TokenKind.Decrypted, leadWs, accumSeg.ToString(), ""));
+                onStreamText(AssembleDecryptedDisplay(temp));
             }
-            catch
-            {
-                // Next candidate persona
-            }
-        }
-        return null;
+            : null;
+
+        return SpokenStegoCodec.TryDecryptSpokenMultiCore(core, new[] { tempProf }, _crypto, streamCb)?.Plaintext;
     }
 
     private static (string Lead, string Core, string Trail) SplitOuterWhitespace(string s)

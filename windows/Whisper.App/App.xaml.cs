@@ -146,13 +146,32 @@ public partial class App : Application
 
             using var analyzeHudCts = new CancellationTokenSource();
             bool analyzeHudShown = false;
+            bool clipboardRestored = false;
             _ = ShowDelayedProcessingHudAsync("正在识别密文…", capture.CursorAnchorRect, analyzeHudCts.Token, () => analyzeHudShown = true);
 
             MultiProfileAnalysis analysis;
             try
             {
                 analysis = await Task.Run(() =>
-                    _engine.AnalyzeForMultiProfile(capture.Text, profiles, prefId));
+                    _engine.AnalyzeForMultiProfile(
+                        capture.Text,
+                        profiles,
+                        prefId,
+                        onPartialDecrypted: (partialText, matchedProf) =>
+                        {
+                            Dispatcher.BeginInvoke(() =>
+                            {
+                                analyzeHudCts.Cancel();
+                                analyzeHudShown = false;
+                                if (!clipboardRestored)
+                                {
+                                    clipboardRestored = true;
+                                    SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+                                }
+                                string? badge = profiles.Count > 1 ? matchedProf.Name : null;
+                                _overlayManager.UpdateStreamingDecrypted(partialText, badge, isFinal: false, capture.CursorAnchorRect);
+                            });
+                        }));
             }
             finally
             {
@@ -162,13 +181,20 @@ public partial class App : Application
             switch (analysis.Kind)
             {
                 case MultiProfileAnalysisKind.Decrypted:
-                    SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+                    if (!clipboardRestored)
+                    {
+                        clipboardRestored = true;
+                        SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+                    }
                     string? badge = profiles.Count > 1 ? analysis.Match!.Profile.Name : null;
-                    _overlayManager.ShowDecrypted(analysis.Match!.Plaintext, badge, capture.CursorAnchorRect);
+                    _overlayManager.UpdateStreamingDecrypted(analysis.Match!.Plaintext, badge, isFinal: true, capture.CursorAnchorRect);
                     break;
 
                 case MultiProfileAnalysisKind.Error:
-                    SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+                    if (!clipboardRestored)
+                    {
+                        SystemTextBridge.RestoreClipboardText(capture.SavedClipboardText);
+                    }
                     _overlayManager.ShowWarning(analysis.TextOrError ?? "解析失败", capture.CursorAnchorRect);
                     break;
 
@@ -223,16 +249,28 @@ public partial class App : Application
         using var encryptHudCts = new CancellationTokenSource();
         _ = ShowDelayedProcessingHudAsync(hudLabel, sendAnchor, encryptHudCts.Token, null);
 
+        var replacer = SystemTextBridge.BeginStreamingReplacement(
+            capture.TargetHwnd,
+            capture.SavedClipboardText,
+            settings.HotKeyModifiers,
+            settings.HotKeyVk);
+
         try
         {
-            string disguised = await Task.Run(() => _engine.Encrypt(plaintext, chosen));
+            int canceledHud = 0;
+            string disguised = await Task.Run(() => _engine.Encrypt(
+                plaintext,
+                chosen,
+                onStreamDelta: delta =>
+                {
+                    if (Interlocked.Exchange(ref canceledHud, 1) == 0)
+                    {
+                        encryptHudCts.Cancel();
+                    }
+                    replacer.AppendDelta(delta);
+                }));
             encryptHudCts.Cancel();
-            await SystemTextBridge.ReplaceSelectionAsync(
-                disguised,
-                capture.TargetHwnd,
-                capture.SavedClipboardText,
-                settings.HotKeyModifiers,
-                settings.HotKeyVk);
+            await replacer.CompleteAsync(disguised);
 
             string? toastName = settings.Profiles.Count > 1 ? chosen.Name : null;
             _overlayManager.ShowEncryptedToast(toastName, sendAnchor);

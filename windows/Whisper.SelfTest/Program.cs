@@ -471,6 +471,35 @@ internal static class Program
             Require(multiHuman.Kind == MultiProfileAnalysisKind.NeedsEncryption,
                 "Ordinary non-stego human remark must return NeedsEncryption");
 
+            string formalPeriod = "今天下午三点开会。大家记得准时参加。";
+            Require(engine.AnalyzeForMultiProfile(formalPeriod, new[] { p1, p2, p3 }, preferredProfileId: p3.Id).Kind == MultiProfileAnalysisKind.NeedsEncryption,
+                "Ordinary sentence with periods must return NeedsEncryption");
+            string formalEnc = engine.Encrypt(formalPeriod, p3);
+            Require(engine.Decrypt(formalEnc, p3.Passphrase) == formalPeriod, "Plaintext periods must round-trip losslessly");
+
+            engine.Prewarm(new[] { p1, p2, p3 });
+            string longEssay = "明早九点半在二号会议室对齐新版接口的灰度切流方案，记得提前把压测报告和回滚脚本发到群里。另外下午三点客户那边要过一遍验收清单，老张和前端同学先把权限校验的边界用例再跑一轮确认没问题。晚上大家不用加班早点回去休息，周末如果天气不错咱们再去江边骑车透透气顺便尝尝那家新开的潮汕牛肉火锅。刚才看了一眼线上监控各项读写延迟和容器内存指标都很平稳，剩余百分之三十的流量可以按原计划在明天低峰期全部切完。";
+            var encDeltas = new List<string>();
+            var swLongEnc = System.Diagnostics.Stopwatch.StartNew();
+            string longSpoken = engine.Encrypt(longEssay, p3, delta => encDeltas.Add(delta));
+            swLongEnc.Stop();
+            Require(encDeltas.Count >= 4, $"Expected >= 4 streaming deltas, got {encDeltas.Count}");
+            Require(string.Concat(encDeltas) == longSpoken, "Streaming encryption deltas must concatenate to exact final string");
+            Require(longSpoken.Contains('。') && !longSpoken.EndsWith('。'), "Multi-chunk spoken stego must use internal '。' without trailing '。'");
+
+            var decPartials = new List<string>();
+            var swLongDec = System.Diagnostics.Stopwatch.StartNew();
+            MultiProfileAnalysis longMulti = engine.AnalyzeForMultiProfile(
+                longSpoken,
+                new[] { p1, p2, p3 },
+                preferredProfileId: p1.Id,
+                onPartialDecrypted: (partial, _) => decPartials.Add(partial));
+            swLongDec.Stop();
+            Require(longMulti.Kind == MultiProfileAnalysisKind.Decrypted && longMulti.Match?.Plaintext == longEssay && longMulti.Match?.Profile.Id == p3.Id,
+                "Multi-core parallel spoken decryption mismatch");
+            Require(decPartials.Count >= 3 && decPartials[^1] == longEssay, "Expected progressive decrypted partials ending at full plaintext");
+            Console.WriteLine($"  ⚡ Windows Multi-Core SIMD E2E ({longEssay.Length} chars): Enc={swLongEnc.Elapsed.TotalMilliseconds:F2} ms / Dec={swLongDec.Elapsed.TotalMilliseconds:F2} ms");
+
             if (OperatingSystem.IsWindows())
             {
                 string tmpVault = Path.Combine(Path.GetTempPath(), $"whisper_vault_test_{Guid.NewGuid():N}.bin");

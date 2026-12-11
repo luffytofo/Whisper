@@ -604,4 +604,53 @@ assertTrue(
     "Ordinary non-stego WeChat speech must not false-positive decrypt"
 )
 
-print("\n🎉 All 9 Whisper v2 (ChaCha20-Poly1305 + ChaCha20-SIV + Neural Spoken Stego + @mention) self-tests passed!")
+let formalPeriodPlain = "今天下午三点开会。大家记得准时参加。"
+assertTrue(
+    engine.analyzeForMultiProfile(formalPeriodPlain, profiles: allProfiles, preferredProfileID: profileSpokenLife.id) == .needsEncryption(formalPeriodPlain),
+    "Ordinary sentence with periods must return .needsEncryption"
+)
+let formalEnc = try engine.encrypt(formalPeriodPlain, using: profileSpokenLife)
+assertTrue(try engine.decrypt(formalEnc, passphrase: profileSpokenLife.passphrase) == formalPeriodPlain, "Plaintext periods must round-trip losslessly")
+
+// Multi-core parallel chunking + ordered streaming verification + live E2E benchmark (after prewarming Argon2id cache, matching runtime app)
+engine.prewarm(profiles: allProfiles)
+let longEssay = "明早九点半在二号会议室对齐新版接口的灰度切流方案，记得提前把压测报告和回滚脚本发到群里。另外下午三点客户那边要过一遍验收清单，老张和前端同学先把权限校验的边界用例再跑一轮确认没问题。晚上大家不用加班早点回去休息，周末如果天气不错咱们再去江边骑车透透气顺便尝尝那家新开的潮汕牛肉火锅。刚才看了一眼线上监控各项读写延迟和容器内存指标都很平稳，剩余百分之三十的流量可以按原计划在明天低峰期全部切完。"
+var encStreamChunks: [String] = []
+let tEnc0 = CFAbsoluteTimeGetCurrent()
+let longSpoken = try engine.encrypt(longEssay, using: profileSpokenTech, onStreamDelta: { delta in
+    encStreamChunks.append(delta)
+})
+let longEncMs = (CFAbsoluteTimeGetCurrent() - tEnc0) * 1000.0
+assertTrue(encStreamChunks.count >= 4, "Expected >= 4 streaming encryption deltas on long essay, got \(encStreamChunks.count)")
+assertTrue(encStreamChunks.joined() == longSpoken, "Streaming encryption deltas must concatenate to exact final string")
+assertTrue(longSpoken.contains("。") && !longSpoken.hasSuffix("。"), "Multi-chunk spoken stego must use internal '。' delimiter without trailing '。'")
+
+var decPartials: [String] = []
+let tDec0 = CFAbsoluteTimeGetCurrent()
+let longAnalysis = engine.analyzeForMultiProfile(
+    longSpoken,
+    profiles: allProfiles,
+    preferredProfileID: profileDefault.id,
+    onPartialDecrypted: { partial, _ in
+        decPartials.append(partial)
+    }
+)
+let longDecMs = (CFAbsoluteTimeGetCurrent() - tDec0) * 1000.0
+assertTrue(
+    longAnalysis == .decrypted(MatchedDecryption(plaintext: longEssay, profile: profileSpokenTech)),
+    "Multi-core parallel spoken decryption mismatch"
+)
+assertTrue(decPartials.count >= 3 && decPartials.last == longEssay, "Expected progressive decrypted partials ending at full plaintext")
+
+let tShort0 = CFAbsoluteTimeGetCurrent()
+let shortSp = try engine.encrypt("今晚老地方见，别迟到！", using: profileSpokenLife)
+let shortEncMs = (CFAbsoluteTimeGetCurrent() - tShort0) * 1000.0
+let tShortDec0 = CFAbsoluteTimeGetCurrent()
+let shortDec = engine.analyzeForMultiProfile(shortSp, profiles: allProfiles, preferredProfileID: profileSpokenLife.id)
+let shortDecMs = (CFAbsoluteTimeGetCurrent() - tShortDec0) * 1000.0
+assertTrue(shortDec == .decrypted(MatchedDecryption(plaintext: "今晚老地方见，别迟到！", profile: profileSpokenLife)), "Short spoken benchmark round-trip failed")
+
+print(String(format: "  ⚡ E2E Speed: 11-char Enc=%.2f ms / Dec=%.2f ms | %d-char Multi-Core Enc=%.2f ms / Dec=%.2f ms",
+             shortEncMs, shortDecMs, longEssay.count, longEncMs, longDecMs))
+
+print("\n🎉 All 9 Whisper v2 (ChaCha20-Poly1305 + ChaCha20-SIV + Multi-Core SIMD Neural Spoken Stego + Streaming) self-tests passed!")

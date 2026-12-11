@@ -478,6 +478,65 @@ public partial class SettingsWindow : Window
     }
 
     private bool _isPlaygroundBusy;
+    private System.Windows.Threading.DispatcherTimer? _playgroundStreamTimer;
+
+    private void StartSmoothPlaygroundReveal(string currentShown, string fullTarget, Action onDone)
+    {
+        _playgroundStreamTimer?.Stop();
+        _playgroundStreamTimer = null;
+        if (string.IsNullOrEmpty(fullTarget))
+        {
+            PlaygroundOutputBox.Text = "";
+            onDone();
+            return;
+        }
+
+        int idx = currentShown == fullTarget
+            ? Math.Min(fullTarget.Length, Math.Clamp((fullTarget.Length + 5) / 6, 2, 6))
+            : Math.Min(currentShown.Length, fullTarget.Length);
+        if (idx < fullTarget.Length && idx > 0 && char.IsHighSurrogate(fullTarget[idx - 1]))
+        {
+            idx++;
+        }
+
+        if (idx >= fullTarget.Length)
+        {
+            PlaygroundOutputBox.Text = fullTarget;
+            onDone();
+            return;
+        }
+
+        PlaygroundOutputBox.Text = fullTarget[..idx];
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        timer.Tick += (_, _) =>
+        {
+            int rem = fullTarget.Length - idx;
+            if (rem <= 0)
+            {
+                timer.Stop();
+                _playgroundStreamTimer = null;
+                PlaygroundOutputBox.Text = fullTarget;
+                onDone();
+                return;
+            }
+            int step = Math.Max(4, (rem + 4) / 5);
+            int next = Math.Min(fullTarget.Length, idx + step);
+            if (next < fullTarget.Length && next > 0 && char.IsHighSurrogate(fullTarget[next - 1]))
+            {
+                next++;
+            }
+            idx = next;
+            PlaygroundOutputBox.Text = fullTarget[..idx];
+            if (idx >= fullTarget.Length)
+            {
+                timer.Stop();
+                _playgroundStreamTimer = null;
+                onDone();
+            }
+        };
+        _playgroundStreamTimer = timer;
+        timer.Start();
+    }
 
     private async void OnPlaygroundEncryptClick(object sender, RoutedEventArgs e)
     {
@@ -488,21 +547,50 @@ public partial class SettingsWindow : Window
         {
             profile.EncodingStyle = _playgroundStyleOverride.Value;
         }
+        _playgroundStreamTimer?.Stop();
+        _playgroundStreamTimer = null;
+        PlaygroundOutputBox.Text = "";
         _isPlaygroundBusy = true;
         PlaygroundEncryptBtn.IsEnabled = false;
         PlaygroundSmartBtn.IsEnabled = false;
         PlaygroundStatusText.Text = profile.EncodingStyle.IsSpokenStyle()
-            ? "⏳ 正在生成自然口语..."
+            ? "⏳ 正在流式生成自然口语..."
             : "⏳ 正在加盐加密...";
+        bool revealing = false;
         try
         {
+            var accum = new StringBuilder();
             var sw = Stopwatch.StartNew();
-            string cipher = await Task.Run(() => _engine.Encrypt(input, profile));
+            string cipher = await Task.Run(() => _engine.Encrypt(
+                input,
+                profile,
+                onStreamDelta: delta =>
+                {
+                    string snap;
+                    lock (accum)
+                    {
+                        accum.Append(delta);
+                        snap = accum.ToString();
+                    }
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_isPlaygroundBusy && _playgroundStreamTimer is null)
+                        {
+                            PlaygroundOutputBox.Text = snap;
+                        }
+                    });
+                }));
             sw.Stop();
-            PlaygroundOutputBox.Text = cipher;
             int runeCount = cipher.EnumerateRunes().Count();
             long ms = Math.Max(1, sw.ElapsedMilliseconds);
             PlaygroundStatusText.Text = $"已用「{profile.Name} · {profile.EncodingStyle.ShortBadge()}」加密 · {runeCount} 字符 · {ms} ms";
+            revealing = true;
+            StartSmoothPlaygroundReveal(PlaygroundOutputBox.Text, cipher, () =>
+            {
+                _isPlaygroundBusy = false;
+                PlaygroundEncryptBtn.IsEnabled = true;
+                PlaygroundSmartBtn.IsEnabled = true;
+            });
         }
         catch (Exception ex)
         {
@@ -510,9 +598,12 @@ public partial class SettingsWindow : Window
         }
         finally
         {
-            _isPlaygroundBusy = false;
-            PlaygroundEncryptBtn.IsEnabled = true;
-            PlaygroundSmartBtn.IsEnabled = true;
+            if (!revealing)
+            {
+                _isPlaygroundBusy = false;
+                PlaygroundEncryptBtn.IsEnabled = true;
+                PlaygroundSmartBtn.IsEnabled = true;
+            }
         }
     }
 
@@ -528,32 +619,80 @@ public partial class SettingsWindow : Window
             active.EncodingStyle = _playgroundStyleOverride.Value;
         }
 
+        _playgroundStreamTimer?.Stop();
+        _playgroundStreamTimer = null;
+        PlaygroundOutputBox.Text = "";
         _isPlaygroundBusy = true;
         PlaygroundEncryptBtn.IsEnabled = false;
         PlaygroundSmartBtn.IsEnabled = false;
         PlaygroundStatusText.Text = "⏳ 正在智能识别...";
+        bool revealing = false;
         try
         {
             var sw = Stopwatch.StartNew();
             MultiProfileAnalysis analysis = await Task.Run(() =>
-                _engine.AnalyzeForMultiProfile(input, profiles, prefId));
+                _engine.AnalyzeForMultiProfile(
+                    input,
+                    profiles,
+                    prefId,
+                    onPartialDecrypted: (partialPlain, _) =>
+                    {
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_isPlaygroundBusy && _playgroundStreamTimer is null)
+                            {
+                                PlaygroundOutputBox.Text = partialPlain;
+                            }
+                        });
+                    }));
 
             switch (analysis.Kind)
             {
                 case MultiProfileAnalysisKind.Decrypted:
                     sw.Stop();
-                    PlaygroundOutputBox.Text = analysis.Match!.Plaintext;
-                    PlaygroundStatusText.Text = $"识别为加密文本 → 匹配「{analysis.Match.Profile.Name}」还原成功 · {Math.Max(1, sw.ElapsedMilliseconds)} ms";
+                    PlaygroundStatusText.Text = $"识别为加密文本 → 匹配「{analysis.Match!.Profile.Name}」还原成功 · {Math.Max(1, sw.ElapsedMilliseconds)} ms";
+                    revealing = true;
+                    StartSmoothPlaygroundReveal(PlaygroundOutputBox.Text, analysis.Match.Plaintext, () =>
+                    {
+                        _isPlaygroundBusy = false;
+                        PlaygroundEncryptBtn.IsEnabled = true;
+                        PlaygroundSmartBtn.IsEnabled = true;
+                    });
                     break;
                 case MultiProfileAnalysisKind.NeedsEncryption:
                     PlaygroundStatusText.Text = active.EncodingStyle.IsSpokenStyle()
-                        ? "⏳ 识别为明文，正在生成自然口语..."
+                        ? "⏳ 识别为明文，正在流式生成自然口语..."
                         : "⏳ 识别为明文，正在加密...";
-                    string cipher = await Task.Run(() => _engine.Encrypt(analysis.TextOrError!, active));
+                    var accum = new StringBuilder();
+                    string cipher = await Task.Run(() => _engine.Encrypt(
+                        analysis.TextOrError!,
+                        active,
+                        onStreamDelta: delta =>
+                        {
+                            string snap;
+                            lock (accum)
+                            {
+                                accum.Append(delta);
+                                snap = accum.ToString();
+                            }
+                            Dispatcher.BeginInvoke(() =>
+                            {
+                                if (_isPlaygroundBusy && _playgroundStreamTimer is null)
+                                {
+                                    PlaygroundOutputBox.Text = snap;
+                                }
+                            });
+                        }));
                     sw.Stop();
-                    PlaygroundOutputBox.Text = cipher;
                     int runeCount = cipher.EnumerateRunes().Count();
                     PlaygroundStatusText.Text = $"识别为明文 → 已用「{active.Name} · {active.EncodingStyle.ShortBadge()}」加密（{runeCount} 字符 · {Math.Max(1, sw.ElapsedMilliseconds)} ms）";
+                    revealing = true;
+                    StartSmoothPlaygroundReveal(PlaygroundOutputBox.Text, cipher, () =>
+                    {
+                        _isPlaygroundBusy = false;
+                        PlaygroundEncryptBtn.IsEnabled = true;
+                        PlaygroundSmartBtn.IsEnabled = true;
+                    });
                     break;
                 case MultiProfileAnalysisKind.Error:
                     PlaygroundStatusText.Text = analysis.TextOrError ?? "无法处理输入内容";
@@ -566,9 +705,12 @@ public partial class SettingsWindow : Window
         }
         finally
         {
-            _isPlaygroundBusy = false;
-            PlaygroundEncryptBtn.IsEnabled = true;
-            PlaygroundSmartBtn.IsEnabled = true;
+            if (!revealing)
+            {
+                _isPlaygroundBusy = false;
+                PlaygroundEncryptBtn.IsEnabled = true;
+                PlaygroundSmartBtn.IsEnabled = true;
+            }
         }
     }
 

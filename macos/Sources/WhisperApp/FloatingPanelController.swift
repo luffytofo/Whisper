@@ -11,10 +11,10 @@ private final class NonActivatingPanel: NSPanel {
 }
 
 private enum PanelContentMode {
-    case decrypted(plaintext: String, groupName: String?)
+    case decrypted
     case profilePicker
     case encryptedToast(groupName: String?)
-    case processing(String)
+    case processing
     case warning(String)
 }
 
@@ -31,28 +31,53 @@ private final class PickerState: ObservableObject {
     }
 }
 
+private final class DecryptedStreamState: ObservableObject {
+    @Published var displayedText: String
+    @Published var groupName: String?
+    @Published var isStreaming: Bool
+    @Published var layout: (width: CGFloat, height: CGFloat, needsScroll: Bool)
+    var fullLatestText: String
+
+    init(initialText: String, fullText: String, groupName: String?, isStreaming: Bool) {
+        self.displayedText = initialText
+        self.fullLatestText = fullText
+        self.groupName = groupName
+        self.isStreaming = isStreaming
+        let hasBadge = (groupName?.isEmpty == false)
+        self.layout = DecryptedPopoverView.measureTextLayout(
+            initialText.isEmpty ? "…" : initialText,
+            sizingReference: fullText.isEmpty ? "…" : fullText,
+            hasGroupBadge: hasBadge
+        )
+    }
+}
+
+private final class ProcessingToastState: ObservableObject {
+    @Published var message: String
+    init(message: String) {
+        self.message = message
+    }
+}
+
 private struct DecryptedPopoverView: View {
-    let plaintext: String
-    let groupName: String?
-    let layout: (width: CGFloat, height: CGFloat, needsScroll: Bool)
+    @ObservedObject var state: DecryptedStreamState
     let onCopy: () -> Void
     let onClose: () -> Void
 
     @State private var copied = false
 
     private var textBody: some View {
-        Text(plaintext)
+        Text(state.displayedText.isEmpty ? " " : state.displayedText)
             .font(.system(size: 14, weight: .regular))
             .lineSpacing(3)
             .foregroundStyle(.primary)
             .textSelection(.enabled)
-            .frame(width: layout.width, alignment: .leading)
+            .frame(width: state.layout.width, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Low-key subtle header: single-line locked so Copy & group pill never wrap vertically
             HStack(alignment: .center, spacing: 6) {
                 HStack(spacing: 5) {
                     Text("原文")
@@ -61,7 +86,7 @@ private struct DecryptedPopoverView: View {
                         .lineLimit(1)
                         .fixedSize()
 
-                    if let groupName = groupName, !groupName.isEmpty {
+                    if let groupName = state.groupName, !groupName.isEmpty {
                         Text(groupName)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.primary.opacity(0.8))
@@ -72,6 +97,12 @@ private struct DecryptedPopoverView: View {
                             .background(Color.accentColor.opacity(0.18))
                             .clipShape(Capsule())
                             .frame(maxWidth: 96, alignment: .leading)
+                    }
+
+                    if state.isStreaming {
+                        Circle()
+                            .fill(Color.cyan)
+                            .frame(width: 5.5, height: 5.5)
                     }
                 }
 
@@ -115,25 +146,29 @@ private struct DecryptedPopoverView: View {
             Divider()
                 .opacity(0.4)
 
-            if layout.needsScroll {
+            if state.layout.needsScroll {
                 ScrollView(.vertical, showsIndicators: true) {
                     textBody
                 }
-                .frame(width: layout.width, height: layout.height)
+                .frame(width: state.layout.width, height: state.layout.height)
             } else {
                 textBody
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .frame(width: layout.width + 28)
+        .frame(width: state.layout.width + 28)
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
         )
     }
 
-    static func measureTextLayout(_ text: String, hasGroupBadge: Bool) -> (width: CGFloat, height: CGFloat, needsScroll: Bool) {
+    static func measureTextLayout(
+        _ displayedText: String,
+        sizingReference: String? = nil,
+        hasGroupBadge: Bool
+    ) -> (width: CGFloat, height: CGFloat, needsScroll: Bool) {
         let font = NSFont.systemFont(ofSize: 14, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3
@@ -142,17 +177,19 @@ private struct DecryptedPopoverView: View {
             .font: font,
             .paragraphStyle: paragraph
         ]
-        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        let refText = sizingReference ?? displayedText
+        let refAttr = NSAttributedString(string: refText.isEmpty ? " " : refText, attributes: attrs)
+        let dispAttr = NSAttributedString(string: displayedText.isEmpty ? " " : displayedText, attributes: attrs)
         let minTextWidth: CGFloat = hasGroupBadge ? 228 : 186
         let maxTextWidth: CGFloat = 320
 
-        let singleProbe = attrStr.boundingRect(
+        let singleProbe = refAttr.boundingRect(
             with: NSSize(width: maxTextWidth, height: 10_000),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
         let clampedWidth = ceil(min(max(singleProbe.width + 6, minTextWidth), maxTextWidth))
 
-        let wrappedProbe = attrStr.boundingRect(
+        let wrappedProbe = dispAttr.boundingRect(
             with: NSSize(width: clampedWidth, height: 10_000),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
@@ -283,18 +320,20 @@ private struct ProfilePickerView: View {
 }
 
 private struct ProcessingToastView: View {
-    let message: String
+    @ObservedObject var state: ProcessingToastState
 
     var body: some View {
         HStack(spacing: 8) {
             ProgressView()
                 .controlSize(.small)
                 .fixedSize()
-            Text(message)
+            Text(state.message)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .fixedSize()
+                .truncationMode(.head)
+                .frame(maxWidth: 360, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 9)
@@ -350,11 +389,24 @@ private struct StatusToastView: View {
 /// and the fixed bottom-center HUD pill for status / warning toasts.
 public final class FloatingPanelController {
     private var panel: NonActivatingPanel?
+    private var activeHostingView: NSView?
+    private var activeEffectView: NSVisualEffectView?
     private var activePlacement: PanelPlacement?
     private var dismissTimer: Timer?
+    private var streamRevealTimer: Timer?
     private var globalMouseMonitor: Any?
     private var globalKeyMonitor: Any?
     private var localKeyMonitor: Any?
+
+    // Streaming Decrypted Popover state
+    private var decryptedState: DecryptedStreamState?
+    private var streamTargetChars: [Character] = []
+    private var streamRevealedCount: Int = 0
+    private var streamProducerDone: Bool = false
+    private var streamAnchorRect: NSRect = .zero
+
+    // Processing HUD live preview state
+    private var processingState: ProcessingToastState?
 
     // Quick Group Picker state & active CGEventTap
     private var pickerProfiles: [PassphraseProfile] = []
@@ -371,11 +423,121 @@ public final class FloatingPanelController {
     }
 
     public func showDecrypted(_ plaintext: String, matchedProfileName: String? = nil, above anchorRect: NSRect) {
-        present(
-            mode: .decrypted(plaintext: plaintext, groupName: matchedProfileName),
-            placement: .aboveAnchor(anchorRect),
-            autoHideAfter: nil
+        updateStreamingDecrypted(
+            plaintext,
+            matchedProfileName: matchedProfileName,
+            isFinal: true,
+            above: anchorRect
         )
+    }
+
+    public func updateStreamingDecrypted(
+        _ partialOrFinalText: String,
+        matchedProfileName: String? = nil,
+        isFinal: Bool,
+        above anchorRect: NSRect
+    ) {
+        let newChars = Array(partialOrFinalText)
+        if let state = decryptedState, panel != nil {
+            state.fullLatestText = partialOrFinalText
+            if let name = matchedProfileName {
+                state.groupName = name
+            }
+            streamTargetChars = newChars
+            streamProducerDone = isFinal
+            streamAnchorRect = anchorRect
+            if streamRevealTimer == nil && (streamRevealedCount < streamTargetChars.count || !isFinal) {
+                startStreamRevealTimer()
+            } else if isFinal && streamRevealedCount >= streamTargetChars.count {
+                state.isStreaming = false
+                refreshDecryptedPanelGeometry()
+            }
+            return
+        }
+
+        // First frame: start with an immediate crisp initial slice and smoothly stream the rest at 60fps
+        let initCount = min(newChars.count, max(2, min(6, (newChars.count + 5) / 6)))
+        let initSlice = String(newChars.prefix(initCount))
+        let doneImmediately = isFinal && (initCount >= newChars.count)
+
+        let state = DecryptedStreamState(
+            initialText: initSlice,
+            fullText: partialOrFinalText,
+            groupName: matchedProfileName,
+            isStreaming: !doneImmediately
+        )
+        self.streamTargetChars = newChars
+        self.streamRevealedCount = initCount
+        self.streamProducerDone = isFinal
+        self.streamAnchorRect = anchorRect
+
+        present(
+            mode: .decrypted,
+            placement: .aboveAnchor(anchorRect),
+            autoHideAfter: nil,
+            preparedDecryptedState: state
+        )
+
+        if !doneImmediately {
+            startStreamRevealTimer()
+        }
+    }
+
+    private func startStreamRevealTimer() {
+        streamRevealTimer?.invalidate()
+        streamRevealTimer = Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { [weak self] _ in
+            self?.tickStreamReveal()
+        }
+    }
+
+    private func tickStreamReveal() {
+        guard let state = decryptedState, panel != nil else {
+            streamRevealTimer?.invalidate()
+            streamRevealTimer = nil
+            return
+        }
+
+        let total = streamTargetChars.count
+        if streamRevealedCount < total {
+            let rem = total - streamRevealedCount
+            let step = max(3, (rem + 4) / 5)
+            streamRevealedCount = min(total, streamRevealedCount + step)
+            state.displayedText = String(streamTargetChars.prefix(streamRevealedCount))
+            refreshDecryptedPanelGeometry()
+        }
+
+        if streamProducerDone && streamRevealedCount >= total {
+            state.isStreaming = false
+            streamRevealTimer?.invalidate()
+            streamRevealTimer = nil
+        }
+    }
+
+    private func refreshDecryptedPanelGeometry() {
+        guard let state = decryptedState,
+              let currentPanel = panel,
+              let hosting = activeHostingView,
+              let effect = activeEffectView else { return }
+
+        let hasBadge = (state.groupName?.isEmpty == false)
+        let newLayout = DecryptedPopoverView.measureTextLayout(
+            state.displayedText,
+            sizingReference: state.fullLatestText,
+            hasGroupBadge: hasBadge
+        )
+        let layoutChanged = (newLayout.width != state.layout.width ||
+                             newLayout.height != state.layout.height ||
+                             newLayout.needsScroll != state.layout.needsScroll)
+        if layoutChanged {
+            state.layout = newLayout
+            hosting.layoutSubtreeIfNeeded()
+            let newSize = hosting.fittingSize
+            effect.frame = NSRect(origin: .zero, size: newSize)
+            hosting.frame = effect.bounds
+            let newOrigin = calculatePanelOrigin(panelSize: newSize, above: streamAnchorRect)
+            currentPanel.setFrame(NSRect(origin: newOrigin, size: newSize), display: true)
+            currentPanel.invalidateShadow()
+        }
     }
 
     public func showProfilePicker(
@@ -414,10 +576,23 @@ public final class FloatingPanelController {
     }
 
     public func showProcessing(_ message: String, near anchorRect: NSRect? = nil) {
+        if let procState = processingState, let currentPanel = panel,
+           let hosting = activeHostingView, let effect = activeEffectView {
+            procState.message = message
+            hosting.layoutSubtreeIfNeeded()
+            let newSize = hosting.fittingSize
+            effect.frame = NSRect(origin: .zero, size: newSize)
+            hosting.frame = effect.bounds
+            let origin = calculateBottomCenterOrigin(panelSize: newSize, near: anchorRect)
+            currentPanel.setFrame(NSRect(origin: origin, size: newSize), display: true)
+            return
+        }
+        let state = ProcessingToastState(message: message)
         present(
-            mode: .processing(message),
+            mode: .processing,
             placement: .bottomCenterOfScreen(near: anchorRect),
-            autoHideAfter: nil
+            autoHideAfter: nil,
+            preparedProcessingState: state
         )
     }
 
@@ -432,6 +607,8 @@ public final class FloatingPanelController {
     public func dismiss() {
         dismissTimer?.invalidate()
         dismissTimer = nil
+        streamRevealTimer?.invalidate()
+        streamRevealTimer = nil
 
         removePickerKeyTap()
 
@@ -450,7 +627,14 @@ public final class FloatingPanelController {
 
         panel?.orderOut(nil)
         panel = nil
+        activeHostingView = nil
+        activeEffectView = nil
         activePlacement = nil
+        decryptedState = nil
+        processingState = nil
+        streamTargetChars = []
+        streamRevealedCount = 0
+        streamProducerDone = false
 
         let pendingCancel = pickerCancelHandler
         pickerCancelHandler = nil
@@ -472,7 +656,13 @@ public final class FloatingPanelController {
         selectHandler?(chosen)
     }
 
-    private func present(mode: PanelContentMode, placement: PanelPlacement, autoHideAfter: TimeInterval?) {
+    private func present(
+        mode: PanelContentMode,
+        placement: PanelPlacement,
+        autoHideAfter: TimeInterval?,
+        preparedDecryptedState: DecryptedStreamState? = nil,
+        preparedProcessingState: ProcessingToastState? = nil
+    ) {
         // Clear any non-picker leftovers if present() is invoked directly
         if case .profilePicker = mode {
             // showProfilePicker already dismissed and prepared picker state
@@ -480,21 +670,29 @@ public final class FloatingPanelController {
             dismiss()
         }
 
+        self.decryptedState = preparedDecryptedState
+        self.processingState = preparedProcessingState
+
         let rootView: AnyView
         let ignoreMouse: Bool
         let cornerRadius: CGFloat
         let allowDrag: Bool
 
         switch mode {
-        case .decrypted(let text, let groupName):
-            let hasBadge = (groupName?.isEmpty == false)
-            let measured = DecryptedPopoverView.measureTextLayout(text, hasGroupBadge: hasBadge)
+        case .decrypted:
+            guard let state = self.decryptedState else { return }
             rootView = AnyView(DecryptedPopoverView(
-                plaintext: text,
-                groupName: groupName,
-                layout: measured,
-                onCopy: {
-                    SystemTextBridge.copySensitiveText(text)
+                state: state,
+                onCopy: { [weak self, weak state] in
+                    guard let state = state else { return }
+                    let full = state.fullLatestText
+                    SystemTextBridge.copySensitiveText(full)
+                    state.displayedText = full
+                    state.isStreaming = false
+                    self?.streamRevealedCount = self?.streamTargetChars.count ?? 0
+                    self?.streamRevealTimer?.invalidate()
+                    self?.streamRevealTimer = nil
+                    self?.refreshDecryptedPanelGeometry()
                 },
                 onClose: { [weak self] in
                     self?.dismiss()
@@ -529,8 +727,9 @@ public final class FloatingPanelController {
             cornerRadius = 14
             allowDrag = false
 
-        case .processing(let msg):
-            rootView = AnyView(ProcessingToastView(message: msg))
+        case .processing:
+            guard let procState = self.processingState else { return }
+            rootView = AnyView(ProcessingToastView(state: procState))
             ignoreMouse = true
             cornerRadius = 14
             allowDrag = false
@@ -556,6 +755,8 @@ public final class FloatingPanelController {
         hostingView.frame = effectView.bounds
         hostingView.autoresizingMask = [.width, .height]
         effectView.addSubview(hostingView)
+        self.activeHostingView = hostingView
+        self.activeEffectView = effectView
 
         let newPanel = NonActivatingPanel(
             contentRect: NSRect(origin: .zero, size: contentSize),

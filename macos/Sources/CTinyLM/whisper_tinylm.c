@@ -1,8 +1,15 @@
 #include "whisper_tinylm.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 /* =========================================================================
  * WTLM v1 Pure-Integer Fixed-Point Transformer + Settled-Bit Range Stego
@@ -45,6 +52,11 @@
 #define STEGO_MAX_KEEP      96
 #define STEGO_TOP_P_PCT     92u
 
+#define WTLM_TF_VALID       0x01u
+#define WTLM_TF_SEP_PUNCT   0x02u
+#define WTLM_TF_CJK         0x04u
+#define WTLM_TF_PERIOD      0x08u /* U+3002 '。' reserved as multi-chunk delimiter */
+
 typedef struct {
     int16_t *rms_att_w;      /* [d_model] Q7 */
     int16_t *rms_ffn_w;      /* [d_model] Q7 */
@@ -81,8 +93,11 @@ struct whisper_tinylm {
     size_t   blob_size;
 
     uint32_t token_scalars[WTLM_MAX_VOCAB];
+    uint8_t  tok_flags[WTLM_MAX_VOCAB];
     uint32_t hash_keys[WTLM_HASH_SIZE];
     uint16_t hash_vals[WTLM_HASH_SIZE];
+    int      has_avx2;
+    int      has_sse41;
 
     const int16_t  *rope_cos_q14; /* [max_seq_len * (head_dim/2)] */
     const int16_t  *rope_sin_q14; /* [max_seq_len * (head_dim/2)] */
@@ -98,6 +113,9 @@ struct whisper_tinylm {
 
 typedef struct {
     uint32_t pos;
+    size_t   kv_cap_elems;
+    int      in_use;
+    int      is_tls;
     int16_t *k_cache; /* [n_layers * max_seq_len * d_model] */
     int16_t *v_cache; /* [n_layers * max_seq_len * d_model] */
     int16_t  x[WTLM_MAX_D_MODEL];
@@ -384,11 +402,24 @@ whisper_tinylm_t *whisper_tinylm_load_memory(const uint8_t *data, size_t size) {
     for (uint32_t i = 0; i < V; i++) {
         uint32_t sc = rd_u32_le(ptr + i * 4u);
         m->token_scalars[i] = sc;
+        uint8_t fl = 0;
+        if (sc != 0) {
+            fl |= WTLM_TF_VALID;
+            if (is_leading_or_after_space_punct(sc)) fl |= WTLM_TF_SEP_PUNCT;
+            if (sc >= 0x4E00u) fl |= WTLM_TF_CJK;
+            if (sc == 0x3002u) fl |= WTLM_TF_PERIOD;
+        }
+        m->tok_flags[i] = fl;
         if (i >= dstart && sc != 0) {
             hash_insert(m, sc, (uint16_t)i);
         }
     }
     ptr += (size_t)V * 4u;
+
+#if defined(__x86_64__)
+    m->has_avx2  = __builtin_cpu_supports("avx2") ? 1 : 0;
+    m->has_sse41 = __builtin_cpu_supports("sse4.1") ? 1 : 0;
+#endif
 
     /* Note: All modern ARM64 & x86_64 hosts supported by Whisper are little-endian
        and all sections in WTLM v1 are 4-byte aligned. */
@@ -479,32 +510,83 @@ void whisper_tinylm_free(whisper_tinylm_t *model) {
     free(model);
 }
 
-/* ---- Inference Context ---- */
+/* ---- Thread-Local Reusable Inference Context Pool (Zero-Calloc Hot Path) ---- */
 
-static int ctx_init(wtlm_ctx_t *ctx, const whisper_tinylm_t *m) {
-    memset(ctx, 0, sizeof(*ctx));
-    size_t kv_elems = (size_t)m->n_layers * m->max_seq_len * m->d_model;
-    ctx->k_cache = (int16_t *)calloc(kv_elems, sizeof(int16_t));
-    ctx->v_cache = (int16_t *)calloc(kv_elems, sizeof(int16_t));
-    if (!ctx->k_cache || !ctx->v_cache) {
-        free(ctx->k_cache);
-        free(ctx->v_cache);
-        return -1;
-    }
-    return 0;
-}
+static pthread_key_t  g_tls_ctx_key;
+static pthread_once_t g_tls_ctx_once = PTHREAD_ONCE_INIT;
 
-static void ctx_free(wtlm_ctx_t *ctx) {
+static void tls_ctx_destructor(void *ptr) {
+    wtlm_ctx_t *ctx = (wtlm_ctx_t *)ptr;
+    if (!ctx) return;
     free(ctx->k_cache);
     free(ctx->v_cache);
+    free(ctx);
 }
 
-/* ---- Core Fixed-Point Tensor Kernels ---- */
+static void tls_ctx_init_once(void) {
+    (void)pthread_key_create(&g_tls_ctx_key, tls_ctx_destructor);
+}
+
+static wtlm_ctx_t *ctx_acquire(const whisper_tinylm_t *m) {
+    (void)pthread_once(&g_tls_ctx_once, tls_ctx_init_once);
+    size_t kv_elems = (size_t)m->n_layers * m->max_seq_len * m->d_model;
+
+    wtlm_ctx_t *tls = (wtlm_ctx_t *)pthread_getspecific(g_tls_ctx_key);
+    if (!tls) {
+        tls = (wtlm_ctx_t *)calloc(1, sizeof(wtlm_ctx_t));
+        if (tls) {
+            tls->is_tls = 1;
+            (void)pthread_setspecific(g_tls_ctx_key, tls);
+        }
+    }
+
+    wtlm_ctx_t *ctx = NULL;
+    if (tls && !tls->in_use) {
+        ctx = tls;
+    } else {
+        ctx = (wtlm_ctx_t *)calloc(1, sizeof(wtlm_ctx_t));
+        if (!ctx) return NULL;
+        ctx->is_tls = 0;
+    }
+
+    if (ctx->kv_cap_elems < kv_elems) {
+        int16_t *nk = (int16_t *)malloc(kv_elems * sizeof(int16_t));
+        int16_t *nv = (int16_t *)malloc(kv_elems * sizeof(int16_t));
+        if (!nk || !nv) {
+            free(nk);
+            free(nv);
+            if (!ctx->is_tls) free(ctx);
+            return NULL;
+        }
+        free(ctx->k_cache);
+        free(ctx->v_cache);
+        ctx->k_cache = nk;
+        ctx->v_cache = nv;
+        ctx->kv_cap_elems = kv_elems;
+    }
+
+    ctx->pos = 0;
+    ctx->in_use = 1;
+    return ctx;
+}
+
+static void ctx_release(wtlm_ctx_t *ctx) {
+    if (!ctx) return;
+    if (ctx->is_tls) {
+        ctx->in_use = 0;
+    } else {
+        free(ctx->k_cache);
+        free(ctx->v_cache);
+        free(ctx);
+    }
+}
+
+/* ---- Core Fixed-Point Tensor Kernels (4-Row Register-Blocked Pure-Integer SIMD) ---- */
 
 static void rmsnorm_q7(
-    int16_t *out,
-    const int16_t *x,
-    const int16_t *gamma_q7,
+    int16_t * __restrict out,
+    const int16_t * __restrict x,
+    const int16_t * __restrict gamma_q7,
     uint32_t dim
 ) {
     uint64_t sum_sq = 0;
@@ -513,7 +595,6 @@ static void rmsnorm_q7(
         sum_sq += (uint64_t)(v * v);
     }
     uint64_t mean_sq = (sum_sq / (uint64_t)dim) + 1ULL;
-    /* rms in Q14: sqrt(mean_sq * 2^14) where mean_sq is Q14 -> sqrt is Q7 * 2^7 = Q14 */
     uint64_t rms_q14 = isqrt64(mean_sq << 14);
     if (rms_q14 == 0) rms_q14 = 1;
 
@@ -525,23 +606,245 @@ static void rmsnorm_q7(
     }
 }
 
+#if defined(__aarch64__)
+
+static inline int32_t dot1_i8_i16_neon(const int8_t * __restrict row, const int16_t * __restrict x, uint32_t n) {
+    int32x4_t a0 = vdupq_n_s32(0), a1 = vdupq_n_s32(0), a2 = vdupq_n_s32(0), a3 = vdupq_n_s32(0);
+    uint32_t i = 0;
+    for (; i + 16u <= n; i += 16u) {
+        int8x16_t w8 = vld1q_s8(row + i);
+        int16x8_t w_lo = vmovl_s8(vget_low_s8(w8));
+        int16x8_t w_hi = vmovl_high_s8(w8);
+        int16x8_t x_lo = vld1q_s16(x + i);
+        int16x8_t x_hi = vld1q_s16(x + i + 8u);
+        a0 = vmlal_s16(a0, vget_low_s16(w_lo), vget_low_s16(x_lo));
+        a1 = vmlal_high_s16(a1, w_lo, x_lo);
+        a2 = vmlal_s16(a2, vget_low_s16(w_hi), vget_low_s16(x_hi));
+        a3 = vmlal_high_s16(a3, w_hi, x_hi);
+    }
+    int32_t acc = vaddvq_s32(vaddq_s32(vaddq_s32(a0, a1), vaddq_s32(a2, a3)));
+    for (; i < n; i++) acc += (int32_t)row[i] * (int32_t)x[i];
+    return acc;
+}
+
+static inline void dot4_i8_i16_neon(
+    const int8_t * __restrict r0,
+    const int8_t * __restrict r1,
+    const int8_t * __restrict r2,
+    const int8_t * __restrict r3,
+    const int16_t * __restrict x,
+    uint32_t n,
+    int32_t out_acc[4]
+) {
+    int32x4_t a0a = vdupq_n_s32(0), a0b = vdupq_n_s32(0);
+    int32x4_t a1a = vdupq_n_s32(0), a1b = vdupq_n_s32(0);
+    int32x4_t a2a = vdupq_n_s32(0), a2b = vdupq_n_s32(0);
+    int32x4_t a3a = vdupq_n_s32(0), a3b = vdupq_n_s32(0);
+    uint32_t i = 0;
+    for (; i + 16u <= n; i += 16u) {
+        int16x8_t x_lo = vld1q_s16(x + i);
+        int16x8_t x_hi = vld1q_s16(x + i + 8u);
+
+        int8x16_t w0 = vld1q_s8(r0 + i);
+        int8x16_t w1 = vld1q_s8(r1 + i);
+        int8x16_t w2 = vld1q_s8(r2 + i);
+        int8x16_t w3 = vld1q_s8(r3 + i);
+
+        int16x8_t w0_lo = vmovl_s8(vget_low_s8(w0)), w0_hi = vmovl_high_s8(w0);
+        int16x8_t w1_lo = vmovl_s8(vget_low_s8(w1)), w1_hi = vmovl_high_s8(w1);
+        int16x8_t w2_lo = vmovl_s8(vget_low_s8(w2)), w2_hi = vmovl_high_s8(w2);
+        int16x8_t w3_lo = vmovl_s8(vget_low_s8(w3)), w3_hi = vmovl_high_s8(w3);
+
+        a0a = vmlal_s16(a0a, vget_low_s16(w0_lo), vget_low_s16(x_lo));
+        a1a = vmlal_s16(a1a, vget_low_s16(w1_lo), vget_low_s16(x_lo));
+        a2a = vmlal_s16(a2a, vget_low_s16(w2_lo), vget_low_s16(x_lo));
+        a3a = vmlal_s16(a3a, vget_low_s16(w3_lo), vget_low_s16(x_lo));
+
+        a0b = vmlal_high_s16(a0b, w0_lo, x_lo);
+        a1b = vmlal_high_s16(a1b, w1_lo, x_lo);
+        a2b = vmlal_high_s16(a2b, w2_lo, x_lo);
+        a3b = vmlal_high_s16(a3b, w3_lo, x_lo);
+
+        a0a = vmlal_s16(a0a, vget_low_s16(w0_hi), vget_low_s16(x_hi));
+        a1a = vmlal_s16(a1a, vget_low_s16(w1_hi), vget_low_s16(x_hi));
+        a2a = vmlal_s16(a2a, vget_low_s16(w2_hi), vget_low_s16(x_hi));
+        a3a = vmlal_s16(a3a, vget_low_s16(w3_hi), vget_low_s16(x_hi));
+
+        a0b = vmlal_high_s16(a0b, w0_hi, x_hi);
+        a1b = vmlal_high_s16(a1b, w1_hi, x_hi);
+        a2b = vmlal_high_s16(a2b, w2_hi, x_hi);
+        a3b = vmlal_high_s16(a3b, w3_hi, x_hi);
+    }
+    int32_t s0 = vaddvq_s32(vaddq_s32(a0a, a0b));
+    int32_t s1 = vaddvq_s32(vaddq_s32(a1a, a1b));
+    int32_t s2 = vaddvq_s32(vaddq_s32(a2a, a2b));
+    int32_t s3 = vaddvq_s32(vaddq_s32(a3a, a3b));
+    for (; i < n; i++) {
+        int32_t xv = (int32_t)x[i];
+        s0 += (int32_t)r0[i] * xv;
+        s1 += (int32_t)r1[i] * xv;
+        s2 += (int32_t)r2[i] * xv;
+        s3 += (int32_t)r3[i] * xv;
+    }
+    out_acc[0] = s0; out_acc[1] = s1; out_acc[2] = s2; out_acc[3] = s3;
+}
+
+static inline int32_t dot64_i16_i16_neon(const int16_t * __restrict a, const int16_t * __restrict b) {
+    int32x4_t s0 = vdupq_n_s32(0), s1 = vdupq_n_s32(0);
+    for (uint32_t d = 0; d < 64u; d += 16u) {
+        int16x8_t a_lo = vld1q_s16(a + d), b_lo = vld1q_s16(b + d);
+        int16x8_t a_hi = vld1q_s16(a + d + 8u), b_hi = vld1q_s16(b + d + 8u);
+        s0 = vmlal_s16(s0, vget_low_s16(a_lo), vget_low_s16(b_lo));
+        s0 = vmlal_high_s16(s0, a_lo, b_lo);
+        s1 = vmlal_s16(s1, vget_low_s16(a_hi), vget_low_s16(b_hi));
+        s1 = vmlal_high_s16(s1, a_hi, b_hi);
+    }
+    return vaddvq_s32(vaddq_s32(s0, s1));
+}
+
+#elif defined(__x86_64__)
+
+__attribute__((target("avx2")))
+static int32_t hsum256_epi32_avx2(__m256i v) {
+    __m128i lo = _mm256_castsi256_si128(v);
+    __m128i hi = _mm256_extracti128_si256(v, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(1, 0, 3, 2)));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(2, 3, 0, 1)));
+    return _mm_cvtsi128_si32(s);
+}
+
+__attribute__((target("avx2")))
+static int32_t dot1_i8_i16_avx2(const int8_t * __restrict row, const int16_t * __restrict x, uint32_t n) {
+    __m256i a0 = _mm256_setzero_si256();
+    uint32_t i = 0;
+    for (; i + 16u <= n; i += 16u) {
+        __m128i w8 = _mm_loadu_si128((const __m128i *)(row + i));
+        __m256i w16 = _mm256_cvtepi8_epi16(w8);
+        __m256i x16 = _mm256_loadu_si256((const __m256i *)(x + i));
+        a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(w16, x16));
+    }
+    int32_t acc = hsum256_epi32_avx2(a0);
+    for (; i < n; i++) acc += (int32_t)row[i] * (int32_t)x[i];
+    return acc;
+}
+
+__attribute__((target("avx2")))
+static void dot4_i8_i16_avx2(
+    const int8_t * __restrict r0,
+    const int8_t * __restrict r1,
+    const int8_t * __restrict r2,
+    const int8_t * __restrict r3,
+    const int16_t * __restrict x,
+    uint32_t n,
+    int32_t out_acc[4]
+) {
+    __m256i a0 = _mm256_setzero_si256(), a1 = _mm256_setzero_si256();
+    __m256i a2 = _mm256_setzero_si256(), a3 = _mm256_setzero_si256();
+    uint32_t i = 0;
+    for (; i + 16u <= n; i += 16u) {
+        __m256i x16 = _mm256_loadu_si256((const __m256i *)(x + i));
+        __m256i w0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(r0 + i)));
+        __m256i w1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(r1 + i)));
+        __m256i w2 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(r2 + i)));
+        __m256i w3 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(r3 + i)));
+        a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(w0, x16));
+        a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(w1, x16));
+        a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(w2, x16));
+        a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(w3, x16));
+    }
+    int32_t s0 = hsum256_epi32_avx2(a0), s1 = hsum256_epi32_avx2(a1);
+    int32_t s2 = hsum256_epi32_avx2(a2), s3 = hsum256_epi32_avx2(a3);
+    for (; i < n; i++) {
+        int32_t xv = (int32_t)x[i];
+        s0 += (int32_t)r0[i] * xv;
+        s1 += (int32_t)r1[i] * xv;
+        s2 += (int32_t)r2[i] * xv;
+        s3 += (int32_t)r3[i] * xv;
+    }
+    out_acc[0] = s0; out_acc[1] = s1; out_acc[2] = s2; out_acc[3] = s3;
+}
+
+__attribute__((target("avx2")))
+static int32_t dot64_i16_i16_avx2(const int16_t * __restrict a, const int16_t * __restrict b) {
+    __m256i acc = _mm256_setzero_si256();
+    for (uint32_t d = 0; d < 64u; d += 16u) {
+        __m256i va = _mm256_loadu_si256((const __m256i *)(a + d));
+        __m256i vb = _mm256_loadu_si256((const __m256i *)(b + d));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(va, vb));
+    }
+    return hsum256_epi32_avx2(acc);
+}
+
+#endif
+
+static inline int32_t dot1_i8_i16_dispatch(
+    const whisper_tinylm_t *m,
+    const int8_t * __restrict row,
+    const int16_t * __restrict x,
+    uint32_t n
+) {
+#if defined(__aarch64__)
+    (void)m;
+    return dot1_i8_i16_neon(row, x, n);
+#elif defined(__x86_64__)
+    if (m->has_avx2) return dot1_i8_i16_avx2(row, x, n);
+#else
+    (void)m;
+#endif
+    int32_t acc = 0;
+    for (uint32_t i = 0; i < n; i++) acc += (int32_t)row[i] * (int32_t)x[i];
+    return acc;
+}
+
 static void matvec_q7(
-    int16_t *out,
-    const int8_t *w,
-    const int32_t *scale_q23,
-    const int16_t *x_q7,
+    const whisper_tinylm_t *m,
+    int16_t * __restrict out,
+    const int8_t * __restrict w,
+    const int32_t * __restrict scale_q23,
+    const int16_t * __restrict x_q7,
     uint32_t out_dim,
     uint32_t in_dim
 ) {
-    for (uint32_t o = 0; o < out_dim; o++) {
-        const int8_t *row = w + (size_t)o * in_dim;
-        int32_t acc = 0;
-        for (uint32_t i = 0; i < in_dim; i++) {
-            acc += (int32_t)row[i] * (int32_t)x_q7[i];
+    uint32_t o = 0;
+#if defined(__aarch64__)
+    (void)m;
+    for (; o + 4u <= out_dim; o += 4u) {
+        int32_t acc4[4];
+        dot4_i8_i16_neon(
+            w + (size_t)(o + 0u) * in_dim,
+            w + (size_t)(o + 1u) * in_dim,
+            w + (size_t)(o + 2u) * in_dim,
+            w + (size_t)(o + 3u) * in_dim,
+            x_q7, in_dim, acc4
+        );
+        for (uint32_t k = 0; k < 4u; k++) {
+            int64_t prod = (int64_t)acc4[k] * (int64_t)scale_q23[o + k];
+            out[o + k] = clamp_i16((int32_t)(prod >> 23), -8192, 8192);
         }
+    }
+#elif defined(__x86_64__)
+    if (m->has_avx2) {
+        for (; o + 4u <= out_dim; o += 4u) {
+            int32_t acc4[4];
+            dot4_i8_i16_avx2(
+                w + (size_t)(o + 0u) * in_dim,
+                w + (size_t)(o + 1u) * in_dim,
+                w + (size_t)(o + 2u) * in_dim,
+                w + (size_t)(o + 3u) * in_dim,
+                x_q7, in_dim, acc4
+            );
+            for (uint32_t k = 0; k < 4u; k++) {
+                int64_t prod = (int64_t)acc4[k] * (int64_t)scale_q23[o + k];
+                out[o + k] = clamp_i16((int32_t)(prod >> 23), -8192, 8192);
+            }
+        }
+    }
+#endif
+    for (; o < out_dim; o++) {
+        int32_t acc = dot1_i8_i16_dispatch(m, w + (size_t)o * in_dim, x_q7, in_dim);
         int64_t prod = (int64_t)acc * (int64_t)scale_q23[o];
-        int32_t y_q7 = (int32_t)(prod >> 23);
-        out[o] = clamp_i16(y_q7, -8192, 8192);
+        out[o] = clamp_i16((int32_t)(prod >> 23), -8192, 8192);
     }
 }
 
@@ -550,11 +853,10 @@ static void tinylm_forward_one(
     const whisper_tinylm_t *m,
     wtlm_ctx_t *ctx,
     uint16_t token,
-    int32_t *logits_out,
+    int32_t * __restrict logits_out,
     int spoken_only_logits
 ) {
     if (ctx->pos >= m->max_seq_len) {
-        /* Deterministic context window rollover for arbitrarily long paragraphs */
         ctx->pos = 0;
     }
     const uint32_t pos = ctx->pos;
@@ -574,15 +876,16 @@ static void tinylm_forward_one(
 
     const int16_t *rcos = m->rope_cos_q14 + (size_t)pos * half_hd;
     const int16_t *rsin = m->rope_sin_q14 + (size_t)pos * half_hd;
+    int64_t v_acc[WTLM_HEAD_DIM];
 
     /* 2. Transformer blocks */
     for (uint32_t l = 0; l < m->n_layers; l++) {
         const wtlm_layer_t *ly = &m->layers[l];
 
         rmsnorm_q7(ctx->xb, ctx->x, ly->rms_att_w, D);
-        matvec_q7(ctx->q, ly->wq, ly->wq_scale, ctx->xb, D, D);
-        matvec_q7(ctx->k, ly->wk, ly->wk_scale, ctx->xb, D, D);
-        matvec_q7(ctx->v, ly->wv, ly->wv_scale, ctx->xb, D, D);
+        matvec_q7(m, ctx->q, ly->wq, ly->wq_scale, ctx->xb, D, D);
+        matvec_q7(m, ctx->k, ly->wk, ly->wk_scale, ctx->xb, D, D);
+        matvec_q7(m, ctx->v, ly->wv, ly->wv_scale, ctx->xb, D, D);
 
         /* RoPE rotation on Q and K */
         for (uint32_t h = 0; h < H; h++) {
@@ -616,9 +919,21 @@ static void tinylm_forward_one(
 
             for (uint32_t t = 0; t <= pos; t++) {
                 const int16_t *kt = k_layer + (size_t)t * D + off;
-                int32_t dot = 0;
-                for (uint32_t d = 0; d < HD; d++) {
-                    dot += (int32_t)qh[d] * (int32_t)kt[d];
+                int32_t dot;
+#if defined(__aarch64__)
+                if (HD == 64u) {
+                    dot = dot64_i16_i16_neon(qh, kt);
+                } else
+#elif defined(__x86_64__)
+                if (HD == 64u && m->has_avx2) {
+                    dot = dot64_i16_i16_avx2(qh, kt);
+                } else
+#endif
+                {
+                    dot = 0;
+                    for (uint32_t d = 0; d < HD; d++) {
+                        dot += (int32_t)qh[d] * (int32_t)kt[d];
+                    }
                 }
                 int32_t sc = dot >> 10; /* Q14 / sqrt(64) -> Q7 */
                 ctx->scores[t] = sc;
@@ -634,24 +949,28 @@ static void tinylm_forward_one(
             }
             if (sum_w == 0) sum_w = 1;
 
-            for (uint32_t d = 0; d < HD; d++) {
-                int64_t acc = 0;
-                for (uint32_t t = 0; t <= pos; t++) {
-                    acc += (int64_t)ctx->weights[t] * (int64_t)v_layer[(size_t)t * D + off + d];
+            memset(v_acc, 0, sizeof(v_acc));
+            for (uint32_t t = 0; t <= pos; t++) {
+                const int64_t wt = (int64_t)ctx->weights[t];
+                const int16_t *vt = v_layer + (size_t)t * D + off;
+                for (uint32_t d = 0; d < HD; d++) {
+                    v_acc[d] += wt * (int64_t)vt[d];
                 }
-                ctx->att_out[off + d] = clamp_i16((int32_t)(acc / (int64_t)sum_w), -8192, 8192);
+            }
+            for (uint32_t d = 0; d < HD; d++) {
+                ctx->att_out[off + d] = clamp_i16((int32_t)(v_acc[d] / (int64_t)sum_w), -8192, 8192);
             }
         }
 
-        matvec_q7(ctx->xb, ly->wo, ly->wo_scale, ctx->att_out, D, D);
+        matvec_q7(m, ctx->xb, ly->wo, ly->wo_scale, ctx->att_out, D, D);
         for (uint32_t d = 0; d < D; d++) {
             ctx->x[d] = clamp_i16((int32_t)ctx->x[d] + (int32_t)ctx->xb[d], -16384, 16384);
         }
 
         /* SwiGLU FFN */
         rmsnorm_q7(ctx->xb, ctx->x, ly->rms_ffn_w, D);
-        matvec_q7(ctx->gate, ly->w_gate, ly->w_gate_scale, ctx->xb, FF, D);
-        matvec_q7(ctx->up,   ly->w_up,   ly->w_up_scale,   ctx->xb, FF, D);
+        matvec_q7(m, ctx->gate, ly->w_gate, ly->w_gate_scale, ctx->xb, FF, D);
+        matvec_q7(m, ctx->up,   ly->w_up,   ly->w_up_scale,   ctx->xb, FF, D);
 
         for (uint32_t j = 0; j < FF; j++) {
             int32_t g_idx = clamp_i32((int32_t)ctx->gate[j], -WTLM_SILU_HALF, WTLM_SILU_HALF) + WTLM_SILU_HALF;
@@ -659,7 +978,7 @@ static void tinylm_forward_one(
             ctx->gate[j] = clamp_i16((sg * (int32_t)ctx->up[j]) >> 7, -8192, 8192);
         }
 
-        matvec_q7(ctx->xb, ly->w_down, ly->w_down_scale, ctx->gate, D, FF);
+        matvec_q7(m, ctx->xb, ly->w_down, ly->w_down_scale, ctx->gate, D, FF);
         for (uint32_t d = 0; d < D; d++) {
             ctx->x[d] = clamp_i16((int32_t)ctx->x[d] + (int32_t)ctx->xb[d], -16384, 16384);
         }
@@ -669,17 +988,51 @@ static void tinylm_forward_one(
 
     if (logits_out != NULL) {
         rmsnorm_q7(ctx->xb, ctx->x, m->final_rms_w, D);
-        uint32_t V = m->vocab_size;
-        for (uint32_t t = 0; t < V; t++) {
-            if (spoken_only_logits && t < m->direct_char_start && t != WHISPER_TLM_TOK_EOS) {
+        const uint32_t V = m->vocab_size;
+        uint32_t start_t = 0;
+        if (spoken_only_logits) {
+            for (uint32_t t = 0; t < m->direct_char_start; t++) {
                 logits_out[t] = -1000000;
-                continue;
             }
-            const int8_t *row = m->tok_emb_w + (size_t)t * D;
-            int32_t acc = 0;
-            for (uint32_t d = 0; d < D; d++) {
-                acc += (int32_t)row[d] * (int32_t)ctx->xb[d];
+            int32_t eos_acc = dot1_i8_i16_dispatch(m, m->tok_emb_w + (size_t)WHISPER_TLM_TOK_EOS * D, ctx->xb, D);
+            logits_out[WHISPER_TLM_TOK_EOS] = (int32_t)(((int64_t)eos_acc * (int64_t)m->tok_emb_scale[WHISPER_TLM_TOK_EOS]) >> 23);
+            start_t = m->direct_char_start;
+        }
+
+        uint32_t t = start_t;
+#if defined(__aarch64__)
+        for (; t + 4u <= V; t += 4u) {
+            int32_t acc4[4];
+            dot4_i8_i16_neon(
+                m->tok_emb_w + (size_t)(t + 0u) * D,
+                m->tok_emb_w + (size_t)(t + 1u) * D,
+                m->tok_emb_w + (size_t)(t + 2u) * D,
+                m->tok_emb_w + (size_t)(t + 3u) * D,
+                ctx->xb, D, acc4
+            );
+            for (uint32_t k = 0; k < 4u; k++) {
+                logits_out[t + k] = (int32_t)(((int64_t)acc4[k] * (int64_t)m->tok_emb_scale[t + k]) >> 23);
             }
+        }
+#elif defined(__x86_64__)
+        if (m->has_avx2) {
+            for (; t + 4u <= V; t += 4u) {
+                int32_t acc4[4];
+                dot4_i8_i16_avx2(
+                    m->tok_emb_w + (size_t)(t + 0u) * D,
+                    m->tok_emb_w + (size_t)(t + 1u) * D,
+                    m->tok_emb_w + (size_t)(t + 2u) * D,
+                    m->tok_emb_w + (size_t)(t + 3u) * D,
+                    ctx->xb, D, acc4
+                );
+                for (uint32_t k = 0; k < 4u; k++) {
+                    logits_out[t + k] = (int32_t)(((int64_t)acc4[k] * (int64_t)m->tok_emb_scale[t + k]) >> 23);
+                }
+            }
+        }
+#endif
+        for (; t < V; t++) {
+            int32_t acc = dot1_i8_i16_dispatch(m, m->tok_emb_w + (size_t)t * D, ctx->xb, D);
             logits_out[t] = (int32_t)(((int64_t)acc * (int64_t)m->tok_emb_scale[t]) >> 23);
         }
     }
@@ -803,8 +1156,8 @@ int whisper_tinylm_compress(
     }
     toks[n_toks++] = WHISPER_TLM_TOK_EOS;
 
-    wtlm_ctx_t ctx;
-    if (ctx_init(&ctx, model) != 0) {
+    wtlm_ctx_t *ctx = ctx_acquire(model);
+    if (!ctx) {
         free(toks);
         return -1;
     }
@@ -813,8 +1166,8 @@ int whisper_tinylm_compress(
     uint32_t cdf[WTLM_MAX_VOCAB + 1];
 
     /* Condition on [<BOS>, <COMPRESS>] */
-    tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
-    tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
+    tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
+    tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
 
     bit_writer_t bw = { out_buf, out_cap, 0, 0 };
     uint64_t low = 0;
@@ -852,11 +1205,11 @@ int whisper_tinylm_compress(
         }
 
         if (i + 1 < n_toks) {
-            tinylm_forward_one(model, &ctx, t, logits, 0);
-            if (ctx.pos >= 400u) {
-                ctx.pos = 0;
-                tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
-                tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
+            tinylm_forward_one(model, ctx, t, logits, 0);
+            if (ctx->pos >= 400u) {
+                ctx->pos = 0;
+                tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
+                tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
             }
         }
     }
@@ -871,7 +1224,7 @@ int whisper_tinylm_compress(
         while (pending > 0) { bw_put(&bw, 0); pending--; }
     }
 
-    ctx_free(&ctx);
+    ctx_release(ctx);
     free(toks);
 
     if (bw.overflow) return -1;
@@ -879,23 +1232,43 @@ int whisper_tinylm_compress(
     return (total_bytes == 0) ? 1 : (int)total_bytes;
 }
 
-int whisper_tinylm_decompress(
+static size_t utf8_complete_prefix_len(const uint8_t *buf, size_t len) {
+    if (len == 0) return 0;
+    size_t check = (len < 4u) ? len : 4u;
+    for (size_t back = 1u; back <= check; back++) {
+        uint8_t b = buf[len - back];
+        if ((b & 0xC0u) == 0x80u) {
+            continue;
+        }
+        size_t need = 1u;
+        if (b < 0x80u) need = 1u;
+        else if ((b & 0xE0u) == 0xC0u) need = 2u;
+        else if ((b & 0xF0u) == 0xE0u) need = 3u;
+        else if ((b & 0xF8u) == 0xF0u) need = 4u;
+        return (back >= need) ? len : (len - back);
+    }
+    return len;
+}
+
+int whisper_tinylm_decompress_stream(
     const whisper_tinylm_t *model,
     const uint8_t *comp_in,
     size_t comp_len,
     uint8_t *utf8_out,
-    size_t out_cap
+    size_t out_cap,
+    whisper_tinylm_stream_cb on_delta,
+    void *user_data
 ) {
     if (!model || !comp_in || comp_len == 0 || !utf8_out) return -1;
 
-    wtlm_ctx_t ctx;
-    if (ctx_init(&ctx, model) != 0) return -1;
+    wtlm_ctx_t *ctx = ctx_acquire(model);
+    if (!ctx) return -1;
 
     int32_t logits[WTLM_MAX_VOCAB];
     uint32_t cdf[WTLM_MAX_VOCAB + 1];
 
-    tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
-    tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
+    tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
+    tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
 
     size_t bit_pos = 0;
     size_t total_bits = comp_len * 8u;
@@ -912,6 +1285,7 @@ int whisper_tinylm_decompress(
     uint64_t low = 0;
     uint64_t high = WNC_TOP_MASK;
     size_t out_len = 0;
+    size_t flushed_len = 0;
     const uint32_t V = model->vocab_size;
 
     for (size_t step_idx = 0; step_idx < out_cap + 16u; step_idx++) {
@@ -922,7 +1296,6 @@ int whisper_tinylm_decompress(
         uint64_t scaled = (value - low) / step;
         if (scaled >= COMP_TOTAL_FREQ) scaled = COMP_TOTAL_FREQ - 1ULL;
 
-        /* Binary search token t: cdf[t] <= scaled < cdf[t+1] */
         uint32_t lo_t = 0, hi_t = V - 1u;
         while (lo_t < hi_t) {
             uint32_t mid = (lo_t + hi_t + 1u) >> 1;
@@ -934,20 +1307,31 @@ int whisper_tinylm_decompress(
         }
         uint16_t t = (uint16_t)lo_t;
         if (t == WHISPER_TLM_TOK_EOS) {
-            ctx_free(&ctx);
+            if (on_delta && out_len > flushed_len) {
+                on_delta(utf8_out + flushed_len, out_len - flushed_len, user_data);
+            }
+            ctx_release(ctx);
             return (int)out_len;
         }
 
         if (t >= model->direct_char_start) {
             int nb = utf8_encode_one(model->token_scalars[t], utf8_out + out_len, out_cap - out_len);
-            if (nb < 0) { ctx_free(&ctx); return -1; }
+            if (nb < 0) { ctx_release(ctx); return -1; }
             out_len += (size_t)nb;
         } else if (t >= WHISPER_TLM_BYTE_OFFSET && t < model->direct_char_start) {
-            if (out_len >= out_cap) { ctx_free(&ctx); return -1; }
+            if (out_len >= out_cap) { ctx_release(ctx); return -1; }
             utf8_out[out_len++] = (uint8_t)(t - WHISPER_TLM_BYTE_OFFSET);
         } else {
-            ctx_free(&ctx);
+            ctx_release(ctx);
             return -1;
+        }
+
+        if (on_delta && (out_len - flushed_len) >= 18u) {
+            size_t ready = utf8_complete_prefix_len(utf8_out + flushed_len, out_len - flushed_len);
+            if (ready > 0) {
+                on_delta(utf8_out + flushed_len, ready, user_data);
+                flushed_len += ready;
+            }
         }
 
         uint64_t c_lo = (uint64_t)cdf[t];
@@ -975,16 +1359,26 @@ int whisper_tinylm_decompress(
             value = ((value << 1) | (uint64_t)b) & WNC_TOP_MASK;
         }
 
-        tinylm_forward_one(model, &ctx, t, logits, 0);
-        if (ctx.pos >= 400u) {
-            ctx.pos = 0;
-            tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
-            tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
+        tinylm_forward_one(model, ctx, t, logits, 0);
+        if (ctx->pos >= 400u) {
+            ctx->pos = 0;
+            tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 0);
+            tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_COMPRESS, logits, 0);
         }
     }
 
-    ctx_free(&ctx);
+    ctx_release(ctx);
     return -1;
+}
+
+int whisper_tinylm_decompress(
+    const whisper_tinylm_t *model,
+    const uint8_t *comp_in,
+    size_t comp_len,
+    uint8_t *utf8_out,
+    size_t out_cap
+) {
+    return whisper_tinylm_decompress_stream(model, comp_in, comp_len, utf8_out, out_cap, NULL, NULL);
 }
 
 /* =========================================================================
@@ -997,39 +1391,64 @@ typedef struct {
 } stego_cand_t;
 
 /* Deterministic total-order comparison: higher logit first, lower tok ID on tie */
-static int cand_better(stego_cand_t a, stego_cand_t b) {
+static inline int cand_better(stego_cand_t a, stego_cand_t b) {
     if (a.logit != b.logit) return a.logit > b.logit;
     return a.tok < b.tok;
 }
 
+typedef struct {
+    stego_cand_t items[20];
+    uint32_t     count;
+} top20_cands_t;
+
+static inline void top20_insert(top20_cands_t *t20, stego_cand_t c) {
+    if (t20->count == 20u && !cand_better(c, t20->items[19])) {
+        return;
+    }
+    uint32_t pos = (t20->count < 20u) ? t20->count : 19u;
+    while (pos > 0u && cand_better(c, t20->items[pos - 1u])) {
+        t20->items[pos] = t20->items[pos - 1u];
+        pos--;
+    }
+    t20->items[pos] = c;
+    if (t20->count < 20u) {
+        t20->count++;
+    }
+}
+
+static inline int32_t top20_cutoff(const top20_cands_t *t20) {
+    if (t20->count == 0u) return -2147483647;
+    int32_t gate_cut = t20->items[0].logit - 352;
+    if (t20->count == 20u && t20->items[19].logit >= gate_cut) {
+        return t20->items[19].logit + 1;
+    }
+    return gate_cut;
+}
+
 static uint32_t build_spoken_cdf(
     const whisper_tinylm_t *m,
-    const int32_t *logits,
-    const uint16_t *history,
+    const int32_t * __restrict logits,
+    const uint16_t * __restrict history,
     int step_index,
     int allow_eos,
     int32_t eos_boost_q7,
-    uint16_t *kept_toks, /* [STEGO_MAX_KEEP] */
-    uint32_t *cdf_out    /* [STEGO_MAX_KEEP + 1], sum == STEGO_TOTAL_FREQ */
+    uint16_t * __restrict kept_toks, /* [STEGO_MAX_KEEP] */
+    uint32_t * __restrict cdf_out    /* [STEGO_MAX_KEEP + 1], sum == STEGO_TOTAL_FREQ */
 ) {
-    stego_cand_t cands[WTLM_MAX_VOCAB];
-    uint32_t n_cands = 0;
     const uint32_t V = m->vocab_size;
     const uint16_t sp = (uint16_t)m->space_token_id;
     const uint16_t prev_token = (step_index > 0) ? history[step_index - 1] : 0;
     const int after_sep = (step_index > 0 && prev_token >= m->direct_char_start &&
-                           is_leading_or_after_space_punct(m->token_scalars[prev_token]));
+                           (m->tok_flags[prev_token] & WTLM_TF_SEP_PUNCT) != 0);
 
-    /* Symmetric anti-repetition: 5-gram exact phrase block (never breaks 2/3-char Chinese words like '另外'/'已经')
-       + gentle 24-token soft repeat penalty */
     uint8_t blocked[WTLM_MAX_VOCAB];
     uint8_t recent_cnt[WTLM_MAX_VOCAB];
-    memset(blocked, 0, sizeof(blocked));
-    memset(recent_cnt, 0, sizeof(recent_cnt));
+    memset(blocked, 0, V);
+    memset(recent_cnt, 0, V);
 
     if (step_index >= 2 && history[step_index - 1] == history[step_index - 2]) {
         uint16_t rep = history[step_index - 1];
-        if (rep < WTLM_MAX_VOCAB) blocked[rep] = 1;
+        if (rep < V) blocked[rep] = 1;
     }
     if (step_index >= 4) {
         uint16_t h0 = history[step_index - 4];
@@ -1040,7 +1459,7 @@ static uint32_t build_spoken_cdf(
             if (history[p] == h0 && history[p + 1] == h1 &&
                 history[p + 2] == h2 && history[p + 3] == h3) {
                 uint16_t banned = history[p + 4];
-                if (banned < WTLM_MAX_VOCAB && banned != sp) {
+                if (banned < V && banned != sp) {
                     blocked[banned] = 1;
                 }
             }
@@ -1049,77 +1468,69 @@ static uint32_t build_spoken_cdf(
     int win_start = (step_index > 24) ? (step_index - 24) : 0;
     for (int p = win_start; p < step_index; p++) {
         uint16_t ht = history[p];
-        if (ht >= m->direct_char_start && ht < WTLM_MAX_VOCAB && !is_leading_or_after_space_punct(m->token_scalars[ht])) {
+        if (ht >= m->direct_char_start && ht < V && (m->tok_flags[ht] & WTLM_TF_SEP_PUNCT) == 0) {
             if (recent_cnt[ht] < 3) recent_cnt[ht]++;
         }
     }
 
-    /* Check raw character max logit & whether space/comma/EOS indicates a natural clause boundary */
     int32_t raw_best_char = -1000000;
     for (uint32_t t = m->direct_char_start; t < V; t++) {
-        if (m->token_scalars[t] != 0 && !blocked[t]) {
-            if (logits[t] > raw_best_char) raw_best_char = logits[t];
+        uint8_t fl = m->tok_flags[t];
+        if ((fl & WTLM_TF_VALID) != 0 && (fl & WTLM_TF_PERIOD) == 0 && !blocked[t]) {
+            int32_t l = logits[t];
+            if (l > raw_best_char) raw_best_char = l;
         }
     }
     int32_t raw_eos_gap = logits[WHISPER_TLM_TOK_EOS] - raw_best_char;
-    /* True sentence end: model naturally predicts <EOS> near top choice (or safety valve at 45+ steps) */
     int at_clause_end = (raw_eos_gap >= -416) || (eos_boost_q7 >= 2048);
+
+    top20_cands_t t20;
+    t20.count = 0;
 
     if (allow_eos && !after_sep && step_index > 0 && at_clause_end) {
         stego_cand_t c;
         c.tok = WHISPER_TLM_TOK_EOS;
         c.logit = logits[WHISPER_TLM_TOK_EOS] + eos_boost_q7;
-        cands[n_cands++] = c;
+        top20_insert(&t20, c);
     }
+
+    int32_t cutoff = top20_cutoff(&t20);
+    const int forbid_sep = (step_index == 0 || after_sep);
 
     for (uint32_t t = m->direct_char_start; t < V; t++) {
-        uint32_t sc = m->token_scalars[t];
-        if (sc == 0) continue;
+        int32_t raw_l = logits[t];
+        if (raw_l < cutoff) continue;
+
+        uint8_t fl = m->tok_flags[t];
+        if ((fl & WTLM_TF_VALID) == 0 || (fl & WTLM_TF_PERIOD) != 0) continue;
         if (blocked[t]) continue;
-        if (step_index == 0 && is_leading_or_after_space_punct(sc)) continue;
-        if (after_sep && is_leading_or_after_space_punct(sc)) continue;
-        if (step_index > 0 && (uint16_t)t == prev_token && sc >= 0x4E00u && logits[t] < raw_best_char) continue;
-        stego_cand_t c;
-        c.tok = (uint16_t)t;
-        c.logit = logits[t] - (int32_t)recent_cnt[t] * 32;
-        cands[n_cands++] = c;
+        if (forbid_sep && (fl & WTLM_TF_SEP_PUNCT) != 0) continue;
+        if (step_index > 0 && (uint16_t)t == prev_token && (fl & WTLM_TF_CJK) != 0 && raw_l < raw_best_char) continue;
+
+        int32_t adj_l = raw_l - (int32_t)recent_cnt[t] * 32;
+        if (adj_l < cutoff) continue;
+
+        stego_cand_t c = { adj_l, (uint16_t)t };
+        top20_insert(&t20, c);
+        cutoff = top20_cutoff(&t20);
     }
 
-    /* Fallback if 3-gram block excluded everything (practically impossible with 3832 chars) */
-    if (n_cands == 0) {
+    if (t20.count == 0u) {
         for (uint32_t t = m->direct_char_start; t < V; t++) {
-            uint32_t sc = m->token_scalars[t];
-            if (sc == 0 || is_leading_or_after_space_punct(sc)) continue;
+            uint8_t fl = m->tok_flags[t];
+            if ((fl & WTLM_TF_VALID) == 0 || (fl & (WTLM_TF_SEP_PUNCT | WTLM_TF_PERIOD)) != 0) continue;
             stego_cand_t c = { logits[t], (uint16_t)t };
-            cands[n_cands++] = c;
-            if (n_cands >= 16) break;
+            top20_insert(&t20, c);
+            if (t20.count >= 16u) break;
         }
     }
 
-    /* Deterministic Ciura ShellSort: 100% platform-independent total ordering */
-    static const uint32_t gaps[8] = { 701, 301, 132, 57, 23, 10, 4, 1 };
-    for (int gi = 0; gi < 8; gi++) {
-        uint32_t gap = gaps[gi];
-        for (uint32_t i = gap; i < n_cands; i++) {
-            stego_cand_t temp = cands[i];
-            uint32_t j = i;
-            while (j >= gap && cand_better(temp, cands[j - gap])) {
-                cands[j] = cands[j - gap];
-                j -= gap;
-            }
-            cands[j] = temp;
-        }
-    }
-
-    int32_t max_l = cands[0].logit;
-    /* Strict 3.75-logit raw lexical gate (-480 Q7) + balanced sibling equalizer (* 64 >> 7, top_p = 97%):
-       - Locks deterministic mid-word completions (K=1 when diff < -480) for 100% lexical accuracy
-       - Maximizes settled bits/char across all valid 2-char tile siblings (~2.2 bits/char)! */
-    uint32_t cap_n = (n_cands < 20u) ? n_cands : 20u;
+    int32_t max_l = t20.items[0].logit;
+    uint32_t cap_n = t20.count;
     uint32_t eligible_n = 0;
     uint64_t total_w = 0;
     for (uint32_t i = 0; i < cap_n; i++) {
-        int32_t raw_diff = cands[i].logit - max_l;
+        int32_t raw_diff = t20.items[i].logit - max_l;
         if (i >= 1u && raw_diff < -352) break;
         int32_t scaled_diff = (raw_diff * 64) >> 7;
         int32_t idx = clamp_i32(scaled_diff + WTLM_EXP_MAX_DELTA, 0, WTLM_EXP_MAX_DELTA);
@@ -1134,11 +1545,11 @@ static uint32_t build_spoken_cdf(
     uint32_t K = 0;
 
     for (uint32_t i = 0; i < eligible_n; i++) {
-        int32_t scaled_diff = ((cands[i].logit - max_l) * 64) >> 7;
+        int32_t scaled_diff = ((t20.items[i].logit - max_l) * 64) >> 7;
         int32_t idx = clamp_i32(scaled_diff + WTLM_EXP_MAX_DELTA, 0, WTLM_EXP_MAX_DELTA);
         uint32_t w = (uint32_t)m->exp_lut_q15[idx];
         if (w == 0) w = 1;
-        kept_toks[K] = cands[i].tok;
+        kept_toks[K] = t20.items[i].tok;
         raw_w[K] = w;
         kept_sum_w += (uint64_t)w;
         K++;
@@ -1273,13 +1684,13 @@ int whisper_tinylm_is_plausible_spoken(
     while (pos < text_len) {
         uint32_t sc = 0;
         int nb = utf8_decode_one(utf8_text + pos, text_len - pos, &sc);
-        if (nb <= 0) return 0;
+        if (nb <= 0 || sc == 0x3002u) return 0;
         int tok = hash_lookup(model, sc);
         if (tok < (int)model->direct_char_start) return 0;
-        if (char_count == 0 && is_leading_or_after_space_punct(sc)) return 0;
+        if (char_count == 0 && (model->tok_flags[tok] & WTLM_TF_SEP_PUNCT) != 0) return 0;
         if (char_count > 0 && prev_tok >= model->direct_char_start &&
-            is_leading_or_after_space_punct(model->token_scalars[prev_tok]) &&
-            is_leading_or_after_space_punct(sc)) return 0;
+            (model->tok_flags[prev_tok] & WTLM_TF_SEP_PUNCT) != 0 &&
+            (model->tok_flags[tok] & WTLM_TF_SEP_PUNCT) != 0) return 0;
         prev_tok = (uint16_t)tok;
         char_count++;
         pos += (size_t)nb;
@@ -1288,7 +1699,7 @@ int whisper_tinylm_is_plausible_spoken(
     return (char_count >= 8u) ? 1 : 0;
 }
 
-int whisper_tinylm_encode_spoken(
+int whisper_tinylm_encode_spoken_stream(
     const whisper_tinylm_t *model,
     int persona_token,
     const uint8_t *siv_packet,
@@ -1296,7 +1707,9 @@ int whisper_tinylm_encode_spoken(
     uint16_t raw_payload_len,
     const uint8_t *tail_seed16,
     uint8_t *utf8_out,
-    size_t out_cap
+    size_t out_cap,
+    whisper_tinylm_stream_cb on_delta,
+    void *user_data
 ) {
     if (!model || !siv_packet || !utf8_out || out_cap < 16) return -1;
     if (persona_token < WHISPER_TLM_TOK_P_LIFE || persona_token > WHISPER_TLM_TOK_P_BIZ) return -1;
@@ -1317,8 +1730,8 @@ int whisper_tinylm_encode_spoken(
     st.bytes = settled_buf;
     st.byte_cap = packet_len + 64u;
 
-    wtlm_ctx_t ctx;
-    if (ctx_init(&ctx, model) != 0) {
+    wtlm_ctx_t *ctx = ctx_acquire(model);
+    if (!ctx) {
         free(settled_buf);
         return -1;
     }
@@ -1327,8 +1740,8 @@ int whisper_tinylm_encode_spoken(
     uint16_t kept_toks[STEGO_MAX_KEEP];
     uint32_t cdf[STEGO_MAX_KEEP + 1];
 
-    tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
-    tinylm_forward_one(model, &ctx, (uint16_t)persona_token, logits, 1);
+    tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
+    tinylm_forward_one(model, ctx, (uint16_t)persona_token, logits, 1);
 
     uint64_t value = 0;
     for (int i = 0; i < 48; i++) {
@@ -1346,6 +1759,8 @@ int whisper_tinylm_encode_spoken(
     uint64_t high = WNC_TOP_MASK;
     uint64_t pending = 0;
     size_t out_len = 0;
+    size_t flushed_len = 0;
+    int toks_since_flush = 0;
     uint16_t history[4096];
 
     for (int step_idx = 0; step_idx < 4096; step_idx++) {
@@ -1371,8 +1786,10 @@ int whisper_tinylm_encode_spoken(
         }
         uint16_t chosen_tok = kept_toks[chosen_idx];
         if (chosen_tok == WHISPER_TLM_TOK_EOS) {
-            /* All target_bits were already settled before allow_eos became 1! */
-            ctx_free(&ctx);
+            if (on_delta && out_len > flushed_len) {
+                on_delta(utf8_out + flushed_len, out_len - flushed_len, user_data);
+            }
+            ctx_release(ctx);
             free(settled_buf);
             if (out_len < out_cap) utf8_out[out_len] = '\0';
             return (int)out_len;
@@ -1384,12 +1801,19 @@ int whisper_tinylm_encode_spoken(
 
         int nb = utf8_encode_one(model->token_scalars[chosen_tok], utf8_out + out_len, out_cap - 1u - out_len);
         if (nb < 0) {
-            ctx_free(&ctx);
+            ctx_release(ctx);
             free(settled_buf);
             return -1;
         }
         out_len += (size_t)nb;
         history[step_idx] = chosen_tok;
+        toks_since_flush++;
+
+        if (on_delta && (toks_since_flush >= 12 || (toks_since_flush >= 5 && (model->tok_flags[chosen_tok] & WTLM_TF_SEP_PUNCT) != 0))) {
+            on_delta(utf8_out + flushed_len, out_len - flushed_len, user_data);
+            flushed_len = out_len;
+            toks_since_flush = 0;
+        }
 
         uint64_t c_lo = (uint64_t)cdf[chosen_idx];
         uint64_t c_hi = (uint64_t)cdf[chosen_idx + 1];
@@ -1425,22 +1849,38 @@ int whisper_tinylm_encode_spoken(
         }
 
         if (st.invalid_header) {
-            ctx_free(&ctx);
+            ctx_release(ctx);
             free(settled_buf);
             return -1;
         }
 
-        tinylm_forward_one(model, &ctx, chosen_tok, logits, 1);
-        if ((ctx.pos >= 320u && chosen_tok == (uint16_t)model->space_token_id) || ctx.pos >= 400u) {
-            ctx.pos = 0;
-            tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
-            tinylm_forward_one(model, &ctx, (uint16_t)persona_token, logits, 1);
+        tinylm_forward_one(model, ctx, chosen_tok, logits, 1);
+        if ((ctx->pos >= 320u && chosen_tok == (uint16_t)model->space_token_id) || ctx->pos >= 400u) {
+            ctx->pos = 0;
+            tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
+            tinylm_forward_one(model, ctx, (uint16_t)persona_token, logits, 1);
         }
     }
 
-    ctx_free(&ctx);
+    ctx_release(ctx);
     free(settled_buf);
     return -1;
+}
+
+int whisper_tinylm_encode_spoken(
+    const whisper_tinylm_t *model,
+    int persona_token,
+    const uint8_t *siv_packet,
+    size_t packet_len,
+    uint16_t raw_payload_len,
+    const uint8_t *tail_seed16,
+    uint8_t *utf8_out,
+    size_t out_cap
+) {
+    return whisper_tinylm_encode_spoken_stream(
+        model, persona_token, siv_packet, packet_len, raw_payload_len,
+        tail_seed16, utf8_out, out_cap, NULL, NULL
+    );
 }
 
 int whisper_tinylm_decode_spoken(
@@ -1455,7 +1895,6 @@ int whisper_tinylm_decode_spoken(
     if (persona_token < WHISPER_TLM_TOK_P_LIFE || persona_token > WHISPER_TLM_TOK_P_BIZ) return -1;
     if (!whisper_tinylm_is_plausible_spoken(model, utf8_spoken, spoken_len)) return -1;
 
-    /* Tokenize direct chars */
     uint16_t *toks = (uint16_t *)malloc((spoken_len + 1u) * sizeof(uint16_t));
     if (!toks) return -1;
     size_t n_toks = 0;
@@ -1475,8 +1914,8 @@ int whisper_tinylm_decode_spoken(
     st.bytes = packet_out;
     st.byte_cap = out_cap;
 
-    wtlm_ctx_t ctx;
-    if (ctx_init(&ctx, model) != 0) {
+    wtlm_ctx_t *ctx = ctx_acquire(model);
+    if (!ctx) {
         free(toks);
         return -1;
     }
@@ -1485,8 +1924,8 @@ int whisper_tinylm_decode_spoken(
     uint16_t kept_toks[STEGO_MAX_KEEP];
     uint32_t cdf[STEGO_MAX_KEEP + 1];
 
-    tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
-    tinylm_forward_one(model, &ctx, (uint16_t)persona_token, logits, 1);
+    tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
+    tinylm_forward_one(model, ctx, (uint16_t)persona_token, logits, 1);
 
     uint64_t low = 0;
     uint64_t high = WNC_TOP_MASK;
@@ -1510,7 +1949,7 @@ int whisper_tinylm_decode_spoken(
             }
         }
         if (found_idx < 0) {
-            ctx_free(&ctx);
+            ctx_release(ctx);
             free(toks);
             return -1;
         }
@@ -1545,25 +1984,24 @@ int whisper_tinylm_decode_spoken(
         }
 
         if (st.invalid_header) {
-            ctx_free(&ctx);
+            ctx_release(ctx);
             free(toks);
             return -1;
         }
 
         if (step_idx + 1u < n_toks) {
-            tinylm_forward_one(model, &ctx, target_tok, logits, 1);
-            if ((ctx.pos >= 320u && target_tok == (uint16_t)model->space_token_id) || ctx.pos >= 400u) {
-                ctx.pos = 0;
-                tinylm_forward_one(model, &ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
-                tinylm_forward_one(model, &ctx, (uint16_t)persona_token, logits, 1);
+            tinylm_forward_one(model, ctx, target_tok, logits, 1);
+            if ((ctx->pos >= 320u && target_tok == (uint16_t)model->space_token_id) || ctx->pos >= 400u) {
+                ctx->pos = 0;
+                tinylm_forward_one(model, ctx, WHISPER_TLM_TOK_BOS, NULL, 1);
+                tinylm_forward_one(model, ctx, (uint16_t)persona_token, logits, 1);
             }
         }
     }
 
-    ctx_free(&ctx);
+    ctx_release(ctx);
     free(toks);
 
-    /* At end of message (where <EOS> was chosen by encoder), allow_eos MUST be true! */
     int final_allow_eos = 0;
     int32_t final_boost = 0;
     compute_eos_policy(&st, &final_allow_eos, &final_boost);

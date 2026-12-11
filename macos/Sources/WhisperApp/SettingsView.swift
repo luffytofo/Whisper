@@ -198,6 +198,7 @@ public struct SettingsView: View {
     @State private var playgroundStyleOverride: EncodingStyle? = nil
     @State private var playgroundCopied = false
     @State private var isPlaygroundBusy = false
+    @State private var playgroundStreamTimer: Timer? = nil
 
     public init(
         previewTrustedOverride: Bool? = nil,
@@ -1167,20 +1168,38 @@ public struct SettingsView: View {
                     }
                     let inputSnapshot = playgroundInput
                     let eng = engine
+                    playgroundStreamTimer?.invalidate()
+                    playgroundStreamTimer = nil
+                    playgroundOutput = ""
                     isPlaygroundBusy = true
-                    playgroundStatus = chosen.encodingStyle.isSpokenStyle ? "正在生成自然口语…" : "正在加密转换…"
+                    playgroundStatus = chosen.encodingStyle.isSpokenStyle ? "正在流式生成自然口语…" : "正在加密转换…"
 
+                    var streamedAccum = ""
                     DispatchQueue.global(qos: .userInitiated).async {
                         let t0 = CFAbsoluteTimeGetCurrent()
-                        let result = Result { try eng.encrypt(inputSnapshot, using: chosen) }
+                        let result = Result {
+                            try eng.encrypt(
+                                inputSnapshot,
+                                using: chosen,
+                                onStreamDelta: { delta in
+                                    streamedAccum += delta
+                                    let snap = streamedAccum
+                                    DispatchQueue.main.async {
+                                        if isPlaygroundBusy {
+                                            playgroundOutput = snap
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded()))
                         DispatchQueue.main.async {
-                            isPlaygroundBusy = false
                             switch result {
                             case .success(let res):
-                                playgroundOutput = res
                                 playgroundStatus = "已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密 · \(res.count) 字符 · \(elapsedMs) ms"
+                                startSmoothPlaygroundReveal(from: playgroundOutput, to: res)
                             case .failure(let error):
+                                isPlaygroundBusy = false
                                 playgroundStatus = "转换失败：\(error.localizedDescription)"
                             }
                         }
@@ -1203,6 +1222,9 @@ public struct SettingsView: View {
                         chosen.encodingStyle = overrideStyle
                     }
                     let eng = engine
+                    playgroundStreamTimer?.invalidate()
+                    playgroundStreamTimer = nil
+                    playgroundOutput = ""
                     isPlaygroundBusy = true
                     playgroundStatus = "正在智能识别…"
 
@@ -1211,26 +1233,47 @@ public struct SettingsView: View {
                         let analysis = eng.analyzeForMultiProfile(
                             inputSnapshot,
                             profiles: profilesSnapshot,
-                            preferredProfileID: selectedIDSnapshot
+                            preferredProfileID: selectedIDSnapshot,
+                            onPartialDecrypted: { partialPlain, _ in
+                                DispatchQueue.main.async {
+                                    if isPlaygroundBusy {
+                                        playgroundOutput = partialPlain
+                                    }
+                                }
+                            }
                         )
                         switch analysis {
                         case .decrypted(let match):
                             let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded()))
                             DispatchQueue.main.async {
-                                isPlaygroundBusy = false
-                                playgroundOutput = match.plaintext
                                 playgroundStatus = "已匹配「\(match.profile.name)」还原成功 · \(elapsedMs) ms"
+                                startSmoothPlaygroundReveal(from: playgroundOutput, to: match.plaintext)
                             }
                         case .needsEncryption(let text):
-                            let encResult = Result { try eng.encrypt(text, using: chosen) }
+                            var streamedAccum = ""
+                            let encResult = Result {
+                                try eng.encrypt(
+                                    text,
+                                    using: chosen,
+                                    onStreamDelta: { delta in
+                                        streamedAccum += delta
+                                        let snap = streamedAccum
+                                        DispatchQueue.main.async {
+                                            if isPlaygroundBusy {
+                                                playgroundOutput = snap
+                                            }
+                                        }
+                                    }
+                                )
+                            }
                             let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded()))
                             DispatchQueue.main.async {
-                                isPlaygroundBusy = false
                                 switch encResult {
                                 case .success(let c):
-                                    playgroundOutput = c
                                     playgroundStatus = "识别为原文 · 已用「\(chosen.name) · \(chosen.encodingStyle.shortBadge)」加密（\(c.count) 字符 · \(elapsedMs) ms）"
+                                    startSmoothPlaygroundReveal(from: playgroundOutput, to: c)
                                 case .failure(let error):
+                                    isPlaygroundBusy = false
                                     playgroundStatus = "转换失败：\(error.localizedDescription)"
                                 }
                             }
@@ -1348,5 +1391,41 @@ public struct SettingsView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func startSmoothPlaygroundReveal(from currentShown: String, to fullTarget: String) {
+        playgroundStreamTimer?.invalidate()
+        let chars = Array(fullTarget)
+        if chars.isEmpty {
+            playgroundOutput = ""
+            isPlaygroundBusy = false
+            return
+        }
+        // If engine completed faster than 2 frames, start a crisp 60fps progressive reveal from initial slice
+        var idx = currentShown == fullTarget ? min(chars.count, max(2, min(6, (chars.count + 5) / 6))) : min(currentShown.count, chars.count)
+        if idx >= chars.count {
+            playgroundOutput = fullTarget
+            isPlaygroundBusy = false
+            return
+        }
+        playgroundOutput = String(chars.prefix(idx))
+        playgroundStreamTimer = Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { timer in
+            let rem = chars.count - idx
+            if rem <= 0 {
+                timer.invalidate()
+                playgroundStreamTimer = nil
+                playgroundOutput = fullTarget
+                isPlaygroundBusy = false
+                return
+            }
+            let step = max(4, (rem + 4) / 5)
+            idx = min(chars.count, idx + step)
+            playgroundOutput = String(chars.prefix(idx))
+            if idx >= chars.count {
+                timer.invalidate()
+                playgroundStreamTimer = nil
+                isPlaygroundBusy = false
+            }
+        }
     }
 }

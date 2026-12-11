@@ -262,8 +262,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             let selectedIDSnapshot = self.settings.selectedProfileID
             let engine = self.engine
 
-            // Show non-intrusive breathing HUD pill only if analysis exceeds 60ms (zero flicker on fast hits)
             var analyzeHudShown = false
+            var pasteboardRestored = false
             let analyzeHudTimer = DispatchWorkItem { [weak self] in
                 guard let self = self, self.isProcessingHotKey else { return }
                 analyzeHudShown = true
@@ -275,7 +275,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 let analysis = engine.analyzeForMultiProfile(
                     capture.text,
                     profiles: profilesSnapshot,
-                    preferredProfileID: selectedIDSnapshot
+                    preferredProfileID: selectedIDSnapshot,
+                    onPartialDecrypted: { partialText, matchedProf in
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self else { return }
+                            analyzeHudTimer.cancel()
+                            analyzeHudShown = false
+                            if !pasteboardRestored {
+                                pasteboardRestored = true
+                                SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                            }
+                            let badgeName = (profilesSnapshot.count > 1) ? matchedProf.name : nil
+                            self.floatingPanel.updateStreamingDecrypted(
+                                partialText,
+                                matchedProfileName: badgeName,
+                                isFinal: false,
+                                above: capture.anchorRect
+                            )
+                        }
+                    }
                 )
 
                 DispatchQueue.main.async {
@@ -284,17 +302,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
                     switch analysis {
                     case .decrypted(let match):
-                        SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                        if !pasteboardRestored {
+                            pasteboardRestored = true
+                            SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                        }
                         let badgeName = (profilesSnapshot.count > 1) ? match.profile.name : nil
-                        self.floatingPanel.showDecrypted(
+                        self.floatingPanel.updateStreamingDecrypted(
                             match.plaintext,
                             matchedProfileName: badgeName,
+                            isFinal: true,
                             above: capture.anchorRect
                         )
                         self.isProcessingHotKey = false
 
                     case .error(let message):
-                        SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                        if !pasteboardRestored {
+                            SystemTextBridge.restorePasteboard(capture.savedPasteboard)
+                        }
                         self.floatingPanel.showWarning(message, near: capture.anchorRect)
                         self.isProcessingHotKey = false
 
@@ -316,16 +340,41 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                             }
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: encryptHudTimer)
 
+                            let styleHasASCIIAlpha = (chosenProfile.encodingStyle == .spokenTech || chosenProfile.encodingStyle == .techToken)
+                            let mentionHasASCIIAlpha = plaintext.contains("@") && plaintext.utf8.contains(where: { ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) })
+                            let allowUnicodeKeys = !styleHasASCIIAlpha && !mentionHasASCIIAlpha
+
+                            let replacer = SystemTextBridge.beginStreamingReplacement(
+                                existingSnapshot: capture.savedPasteboard,
+                                allowUnicodeKeyEvents: allowUnicodeKeys,
+                                onFallbackPreview: { [weak self] preview in
+                                    guard let self = self, self.isProcessingHotKey else { return }
+                                    encryptHudTimer.cancel()
+                                    let tail = preview.count > 22 ? "…" + String(preview.suffix(22)) : preview
+                                    self.floatingPanel.showProcessing("正在生成：\(tail)", near: capture.anchorRect)
+                                }
+                            )
+
                             self.cryptoWorkQueue.async { [weak self] in
                                 do {
-                                    let disguised = try engine.encrypt(plaintext, using: chosenProfile)
+                                    var canceledHud = false
+                                    let disguised = try engine.encrypt(
+                                        plaintext,
+                                        using: chosenProfile,
+                                        onStreamDelta: { delta in
+                                            if !canceledHud && allowUnicodeKeys {
+                                                canceledHud = true
+                                                DispatchQueue.main.async {
+                                                    encryptHudTimer.cancel()
+                                                }
+                                            }
+                                            replacer.appendDelta(delta)
+                                        }
+                                    )
                                     DispatchQueue.main.async {
                                         guard let self = self else { return }
                                         encryptHudTimer.cancel()
-                                        SystemTextBridge.replaceSelection(
-                                            with: disguised,
-                                            existingSnapshot: capture.savedPasteboard
-                                        ) { [weak self] in
+                                        replacer.finish(finalText: disguised) { [weak self] in
                                             guard let self = self else { return }
                                             let toastName = (self.settings.profiles.count > 1) ? chosenProfile.name : nil
                                             self.floatingPanel.showEncryptedToast(

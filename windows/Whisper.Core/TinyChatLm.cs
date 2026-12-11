@@ -51,9 +51,11 @@ public sealed class TinyChatLm
     private const int StegoTotalBits = 16;
     private const uint StegoTotalFreq = 1u << StegoTotalBits;
     private const int StegoMaxKeep = 96;
-    private const uint StegoTopPPct = 92u;
 
-    private static readonly uint[] CiuraGaps = { 701, 301, 132, 57, 23, 10, 4, 1 };
+    private const byte TfValid = 0x01;
+    private const byte TfSepPunct = 0x02;
+    private const byte TfCjk = 0x04;
+    private const byte TfPeriod = 0x08;
 
     private sealed class LayerWeights
     {
@@ -86,6 +88,7 @@ public sealed class TinyChatLm
     private readonly int _spaceTokenId;
 
     private readonly uint[] _tokenScalars = new uint[MaxVocab];
+    private readonly byte[] _tokFlags = new byte[MaxVocab];
     private readonly uint[] _hashKeys = new uint[HashSize];
     private readonly ushort[] _hashVals = new ushort[HashSize];
 
@@ -102,6 +105,8 @@ public sealed class TinyChatLm
     private sealed class InferenceContext
     {
         public int Pos;
+        public bool InUse;
+        public readonly int KvCapElems;
         public readonly short[] KCache;
         public readonly short[] VCache;
         public readonly short[] X = new short[MaxDModel];
@@ -114,12 +119,47 @@ public sealed class TinyChatLm
         public readonly short[] Up = new short[MaxDff];
         public readonly int[] Scores = new int[MaxSeq];
         public readonly uint[] Weights = new uint[MaxSeq];
+        public readonly int[] Logits = new int[MaxVocab];
+        public readonly uint[] CompCdf = new uint[MaxVocab + 1];
+        public readonly ushort[] KeptToks = new ushort[StegoMaxKeep];
+        public readonly uint[] StegoCdf = new uint[StegoMaxKeep + 1];
+        public readonly ushort[] History = new ushort[4096];
 
         public InferenceContext(int nLayers, int maxSeq, int dModel)
         {
-            int elems = nLayers * maxSeq * dModel;
-            KCache = new short[elems];
-            VCache = new short[elems];
+            KvCapElems = nLayers * maxSeq * dModel;
+            KCache = new short[KvCapElems];
+            VCache = new short[KvCapElems];
+        }
+    }
+
+    [ThreadStatic]
+    private static InferenceContext? t_tlsCtx;
+
+    private InferenceContext AcquireContext()
+    {
+        int needed = _nLayers * _maxSeqLen * _dModel;
+        InferenceContext? tls = t_tlsCtx;
+        if (tls is null || tls.KvCapElems < needed)
+        {
+            tls = new InferenceContext(_nLayers, _maxSeqLen, _dModel);
+            t_tlsCtx = tls;
+        }
+        if (!tls.InUse)
+        {
+            tls.InUse = true;
+            tls.Pos = 0;
+            return tls;
+        }
+        var temp = new InferenceContext(_nLayers, _maxSeqLen, _dModel) { InUse = true, Pos = 0 };
+        return temp;
+    }
+
+    private static void ReleaseContext(InferenceContext ctx)
+    {
+        if (ReferenceEquals(ctx, t_tlsCtx))
+        {
+            ctx.InUse = false;
         }
     }
 
@@ -142,12 +182,22 @@ public sealed class TinyChatLm
         _spaceTokenId = spaceTokenId;
 
         Array.Copy(scalars, _tokenScalars, vocabSize);
-        for (int i = directStart; i < vocabSize; i++)
+        for (int i = 0; i < vocabSize; i++)
         {
-            if (scalars[i] != 0)
+            uint sc = scalars[i];
+            byte fl = 0;
+            if (sc != 0)
             {
-                HashInsert(scalars[i], (ushort)i);
+                fl |= TfValid;
+                if (IsLeadingOrAfterSpacePunct(sc)) fl |= TfSepPunct;
+                if (sc >= 0x4E00u) fl |= TfCjk;
+                if (sc == 0x3002u) fl |= TfPeriod;
+                if (i >= directStart)
+                {
+                    HashInsert(sc, (ushort)i);
+                }
             }
+            _tokFlags[i] = fl;
         }
 
         _ropeCosQ14 = ropeCos;
@@ -591,9 +641,92 @@ public sealed class TinyChatLm
         return acc;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Dot4RowsSbyteShortAvx2(
+        sbyte[] w, int row0Base, int inDim, short[] xQ7,
+        out int s0, out int s1, out int s2, out int s3)
+    {
+        ref sbyte wBase = ref MemoryMarshal.GetArrayDataReference(w);
+        ref sbyte r0 = ref Unsafe.Add(ref wBase, row0Base);
+        ref sbyte r1 = ref Unsafe.Add(ref wBase, row0Base + inDim);
+        ref sbyte r2 = ref Unsafe.Add(ref wBase, row0Base + inDim * 2);
+        ref sbyte r3 = ref Unsafe.Add(ref wBase, row0Base + inDim * 3);
+        ref short xRef = ref MemoryMarshal.GetArrayDataReference(xQ7);
+
+        Vector256<int> a0 = Vector256<int>.Zero;
+        Vector256<int> a1 = Vector256<int>.Zero;
+        Vector256<int> a2 = Vector256<int>.Zero;
+        Vector256<int> a3 = Vector256<int>.Zero;
+
+        int i = 0;
+        for (; i <= inDim - 16; i += 16)
+        {
+            Vector256<short> x16 = Vector256.LoadUnsafe(ref xRef, (nuint)i);
+            Vector256<short> w0 = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref r0, (nuint)i));
+            Vector256<short> w1 = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref r1, (nuint)i));
+            Vector256<short> w2 = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref r2, (nuint)i));
+            Vector256<short> w3 = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref r3, (nuint)i));
+
+            a0 = Avx2.Add(a0, Avx2.MultiplyAddAdjacent(w0, x16));
+            a1 = Avx2.Add(a1, Avx2.MultiplyAddAdjacent(w1, x16));
+            a2 = Avx2.Add(a2, Avx2.MultiplyAddAdjacent(w2, x16));
+            a3 = Avx2.Add(a3, Avx2.MultiplyAddAdjacent(w3, x16));
+        }
+
+        s0 = Vector256.Sum(a0);
+        s1 = Vector256.Sum(a1);
+        s2 = Vector256.Sum(a2);
+        s3 = Vector256.Sum(a3);
+
+        for (; i < inDim; i++)
+        {
+            int xv = Unsafe.Add(ref xRef, i);
+            s0 += Unsafe.Add(ref r0, i) * xv;
+            s1 += Unsafe.Add(ref r1, i) * xv;
+            s2 += Unsafe.Add(ref r2, i) * xv;
+            s3 += Unsafe.Add(ref r3, i) * xv;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Dot64ShortShort(short[] q, int qOff, short[] k, int kOff)
+    {
+        if (Avx2.IsSupported)
+        {
+            ref short qRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(q), qOff);
+            ref short kRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(k), kOff);
+            Vector256<int> acc = Vector256<int>.Zero;
+            for (nuint d = 0; d < 64; d += 16)
+            {
+                Vector256<short> vq = Vector256.LoadUnsafe(ref qRef, d);
+                Vector256<short> vk = Vector256.LoadUnsafe(ref kRef, d);
+                acc = Avx2.Add(acc, Avx2.MultiplyAddAdjacent(vq, vk));
+            }
+            return Vector256.Sum(acc);
+        }
+        int dot = 0;
+        for (int d = 0; d < 64; d++)
+        {
+            dot += q[qOff + d] * k[kOff + d];
+        }
+        return dot;
+    }
+
     private static void MatVecQ7(short[] dst, sbyte[] w, int[] scaleQ23, short[] xQ7, int outDim, int inDim)
     {
-        for (int o = 0; o < outDim; o++)
+        int o = 0;
+        if (Avx2.IsSupported && inDim >= 16)
+        {
+            for (; o <= outDim - 4; o += 4)
+            {
+                Dot4RowsSbyteShortAvx2(w, o * inDim, inDim, xQ7, out int s0, out int s1, out int s2, out int s3);
+                dst[o + 0] = ClampI16((int)(((long)s0 * scaleQ23[o + 0]) >> 23), -8192, 8192);
+                dst[o + 1] = ClampI16((int)(((long)s1 * scaleQ23[o + 1]) >> 23), -8192, 8192);
+                dst[o + 2] = ClampI16((int)(((long)s2 * scaleQ23[o + 2]) >> 23), -8192, 8192);
+                dst[o + 3] = ClampI16((int)(((long)s3 * scaleQ23[o + 3]) >> 23), -8192, 8192);
+            }
+        }
+        for (; o < outDim; o++)
         {
             int acc = DotSbyteShort(w, o * inDim, xQ7, inDim);
             long prod = (long)acc * scaleQ23[o];
@@ -665,10 +798,18 @@ public sealed class TinyChatLm
                 for (int t = 0; t <= pos; t++)
                 {
                     int ktBase = layerCacheOffset + t * D + off;
-                    int dot = 0;
-                    for (int d = 0; d < HD; d++)
+                    int dot;
+                    if (HD == 64)
                     {
-                        dot += ctx.Q[off + d] * ctx.KCache[ktBase + d];
+                        dot = Dot64ShortShort(ctx.Q, off, ctx.KCache, ktBase);
+                    }
+                    else
+                    {
+                        dot = 0;
+                        for (int d = 0; d < HD; d++)
+                        {
+                            dot += ctx.Q[off + d] * ctx.KCache[ktBase + d];
+                        }
                     }
                     int sc = dot >> 10;
                     ctx.Scores[t] = sc;
@@ -727,13 +868,32 @@ public sealed class TinyChatLm
         {
             RmsNormQ7(ctx.Xb, ctx.X, _finalRmsW, D);
             int V = _vocabSize;
-            for (int t = 0; t < V; t++)
+            int startT = 0;
+            if (spokenOnlyLogits)
             {
-                if (spokenOnlyLogits && t < _directCharStart && t != TokEos)
+                for (int k = 0; k < _directCharStart; k++)
                 {
-                    logitsOut[t] = -1000000;
-                    continue;
+                    logitsOut[k] = -1000000;
                 }
+                int eosAcc = DotSbyteShort(_tokEmbW, TokEos * D, ctx.Xb, D);
+                logitsOut[TokEos] = (int)(((long)eosAcc * _tokEmbScale[TokEos]) >> 23);
+                startT = _directCharStart;
+            }
+
+            int t = startT;
+            if (Avx2.IsSupported && D >= 16)
+            {
+                for (; t <= V - 4; t += 4)
+                {
+                    Dot4RowsSbyteShortAvx2(_tokEmbW, t * D, D, ctx.Xb, out int s0, out int s1, out int s2, out int s3);
+                    logitsOut[t + 0] = (int)(((long)s0 * _tokEmbScale[t + 0]) >> 23);
+                    logitsOut[t + 1] = (int)(((long)s1 * _tokEmbScale[t + 1]) >> 23);
+                    logitsOut[t + 2] = (int)(((long)s2 * _tokEmbScale[t + 2]) >> 23);
+                    logitsOut[t + 3] = (int)(((long)s3 * _tokEmbScale[t + 3]) >> 23);
+                }
+            }
+            for (; t < V; t++)
+            {
                 int acc = DotSbyteShort(_tokEmbW, t * D, ctx.Xb, D);
                 logitsOut[t] = (int)(((long)acc * _tokEmbScale[t]) >> 23);
             }
@@ -839,71 +999,242 @@ public sealed class TinyChatLm
         }
         toks[nToks++] = TokEos;
 
-        var ctx = new InferenceContext(_nLayers, _maxSeqLen, _dModel);
-        int[] logits = new int[MaxVocab];
-        uint[] cdf = new uint[MaxVocab + 1];
-
-        ForwardOne(ctx, TokBos, null, false);
-        ForwardOne(ctx, TokCompress, logits, false);
-
-        int cap = Math.Max(utf8In.Length * 2 + 64, 256);
-        byte[] outBuf = new byte[cap];
-        int bitPos = 0;
-        bool overflow = false;
-
-        void PutBit(byte bit)
+        InferenceContext ctx = AcquireContext();
+        try
         {
-            int bIdx = bitPos >> 3;
-            if (bIdx >= outBuf.Length) { overflow = true; return; }
-            if ((bitPos & 7) == 0) outBuf[bIdx] = 0;
-            if (bit != 0) outBuf[bIdx] |= (byte)(1 << (7 - (bitPos & 7)));
-            bitPos++;
-        }
+            int[] logits = ctx.Logits;
+            uint[] cdf = ctx.CompCdf;
 
-        ulong low = 0;
-        ulong high = WncTopMask;
-        ulong pending = 0;
+            ForwardOne(ctx, TokBos, null, false);
+            ForwardOne(ctx, TokCompress, logits, false);
 
-        for (int i = 0; i < nToks; i++)
-        {
-            BuildCompressCdf(logits, cdf);
-            ushort t = toks[i];
-            ulong cLo = cdf[t];
-            ulong cHi = cdf[t + 1];
+            int cap = Math.Max(utf8In.Length * 2 + 64, 256);
+            byte[] outBuf = new byte[cap];
+            int bitPos = 0;
+            bool overflow = false;
 
-            ulong range = high - low + 1UL;
-            ulong step = range >> CompTotalBits;
-            high = (cHi == CompTotalFreq) ? high : (low + step * cHi - 1UL);
-            low = low + step * cLo;
-
-            for (;;)
+            void PutBit(byte bit)
             {
-                if ((low & WncHalf) == (high & WncHalf))
+                int bIdx = bitPos >> 3;
+                if (bIdx >= outBuf.Length) { overflow = true; return; }
+                if ((bitPos & 7) == 0) outBuf[bIdx] = 0;
+                if (bit != 0) outBuf[bIdx] |= (byte)(1 << (7 - (bitPos & 7)));
+                bitPos++;
+            }
+
+            ulong low = 0;
+            ulong high = WncTopMask;
+            ulong pending = 0;
+
+            for (int i = 0; i < nToks; i++)
+            {
+                BuildCompressCdf(logits, cdf);
+                ushort t = toks[i];
+                ulong cLo = cdf[t];
+                ulong cHi = cdf[t + 1];
+
+                ulong range = high - low + 1UL;
+                ulong step = range >> CompTotalBits;
+                high = (cHi == CompTotalFreq) ? high : (low + step * cHi - 1UL);
+                low = low + step * cLo;
+
+                for (;;)
                 {
-                    byte b = (byte)((low >> 47) & 1UL);
-                    PutBit(b);
-                    while (pending > 0)
+                    if ((low & WncHalf) == (high & WncHalf))
                     {
-                        PutBit((byte)(b ^ 1));
-                        pending--;
+                        byte b = (byte)((low >> 47) & 1UL);
+                        PutBit(b);
+                        while (pending > 0)
+                        {
+                            PutBit((byte)(b ^ 1));
+                            pending--;
+                        }
+                    }
+                    else if (low >= WncQuarter && high < WncThreeQuarter)
+                    {
+                        pending++;
+                        low -= WncQuarter;
+                        high -= WncQuarter;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    low = (low << 1) & WncTopMask;
+                    high = ((high << 1) | 1UL) & WncTopMask;
+                }
+
+                if (i + 1 < nToks)
+                {
+                    ForwardOne(ctx, t, logits, false);
+                    if (ctx.Pos >= 400)
+                    {
+                        ctx.Pos = 0;
+                        ForwardOne(ctx, TokBos, null, false);
+                        ForwardOne(ctx, TokCompress, logits, false);
                     }
                 }
-                else if (low >= WncQuarter && high < WncThreeQuarter)
+            }
+
+            pending++;
+            if (low < WncQuarter)
+            {
+                PutBit(0);
+                while (pending > 0) { PutBit(1); pending--; }
+            }
+            else
+            {
+                PutBit(1);
+                while (pending > 0) { PutBit(0); pending--; }
+            }
+
+            if (overflow) return null;
+            int totalBytes = Math.Max(1, (bitPos + 7) >> 3);
+            return outBuf.AsSpan(0, totalBytes).ToArray();
+        }
+        finally
+        {
+            ReleaseContext(ctx);
+        }
+    }
+
+    private static int Utf8CompletePrefixLen(ReadOnlySpan<byte> buf)
+    {
+        int len = buf.Length;
+        if (len == 0) return 0;
+        int check = len < 4 ? len : 4;
+        for (int back = 1; back <= check; back++)
+        {
+            byte b = buf[len - back];
+            if ((b & 0xC0) == 0x80) continue;
+            int need = 1;
+            if (b < 0x80) need = 1;
+            else if ((b & 0xE0) == 0xC0) need = 2;
+            else if ((b & 0xF0) == 0xE0) need = 3;
+            else if ((b & 0xF8) == 0xF0) need = 4;
+            return back >= need ? len : (len - back);
+        }
+        return len;
+    }
+
+    public byte[]? Decompress(ReadOnlySpan<byte> compIn, int maxOutputBytes = 16384, Action<string>? onDelta = null)
+    {
+        if (compIn.IsEmpty) return null;
+
+        InferenceContext ctx = AcquireContext();
+        try
+        {
+            int[] logits = ctx.Logits;
+            uint[] cdf = ctx.CompCdf;
+
+            ForwardOne(ctx, TokBos, null, false);
+            ForwardOne(ctx, TokCompress, logits, false);
+
+            int bitPos = 0;
+            int totalBits = compIn.Length * 8;
+            ulong value = 0;
+            for (int i = 0; i < 48; i++)
+            {
+                byte b = 0;
+                if (bitPos < totalBits)
                 {
-                    pending++;
-                    low -= WncQuarter;
-                    high -= WncQuarter;
+                    b = (byte)((compIn[bitPos >> 3] >> (7 - (bitPos & 7))) & 1);
+                    bitPos++;
+                }
+                value = (value << 1) | b;
+            }
+
+            ulong low = 0;
+            ulong high = WncTopMask;
+            byte[] utf8Out = new byte[maxOutputBytes];
+            int outLen = 0;
+            int flushedLen = 0;
+            int V = _vocabSize;
+
+            for (int stepIdx = 0; stepIdx < maxOutputBytes + 16; stepIdx++)
+            {
+                BuildCompressCdf(logits, cdf);
+
+                ulong range = high - low + 1UL;
+                ulong step = range >> CompTotalBits;
+                ulong scaled = (value - low) / step;
+                if (scaled >= CompTotalFreq) scaled = CompTotalFreq - 1UL;
+
+                uint loT = 0, hiT = (uint)(V - 1);
+                while (loT < hiT)
+                {
+                    uint mid = (loT + hiT + 1u) >> 1;
+                    if (cdf[mid] <= scaled) loT = mid;
+                    else hiT = mid - 1u;
+                }
+                ushort t = (ushort)loT;
+                if (t == TokEos)
+                {
+                    if (onDelta is not null && outLen > flushedLen)
+                    {
+                        onDelta(Encoding.UTF8.GetString(utf8Out, flushedLen, outLen - flushedLen));
+                    }
+                    return utf8Out.AsSpan(0, outLen).ToArray();
+                }
+
+                if (t >= _directCharStart)
+                {
+                    int nb = Utf8EncodeOne(_tokenScalars[t], utf8Out.AsSpan(outLen));
+                    if (nb < 0) return null;
+                    outLen += nb;
+                }
+                else if (t >= ByteOffset && t < _directCharStart)
+                {
+                    if (outLen >= utf8Out.Length) return null;
+                    utf8Out[outLen++] = (byte)(t - ByteOffset);
                 }
                 else
                 {
-                    break;
+                    return null;
                 }
-                low = (low << 1) & WncTopMask;
-                high = ((high << 1) | 1UL) & WncTopMask;
-            }
 
-            if (i + 1 < nToks)
-            {
+                if (onDelta is not null && (outLen - flushedLen) >= 18)
+                {
+                    int ready = Utf8CompletePrefixLen(utf8Out.AsSpan(flushedLen, outLen - flushedLen));
+                    if (ready > 0)
+                    {
+                        onDelta(Encoding.UTF8.GetString(utf8Out, flushedLen, ready));
+                        flushedLen += ready;
+                    }
+                }
+
+                ulong cLo = cdf[t];
+                ulong cHi = cdf[t + 1];
+                high = (cHi == CompTotalFreq) ? high : (low + step * cHi - 1UL);
+                low = low + step * cLo;
+
+                for (;;)
+                {
+                    if ((low & WncHalf) == (high & WncHalf))
+                    {
+                        // top bit matched
+                    }
+                    else if (low >= WncQuarter && high < WncThreeQuarter)
+                    {
+                        low -= WncQuarter;
+                        high -= WncQuarter;
+                        value -= WncQuarter;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    low = (low << 1) & WncTopMask;
+                    high = ((high << 1) | 1UL) & WncTopMask;
+                    byte b = 0;
+                    if (bitPos < totalBits)
+                    {
+                        b = (byte)((compIn[bitPos >> 3] >> (7 - (bitPos & 7))) & 1);
+                        bitPos++;
+                    }
+                    value = ((value << 1) | b) & WncTopMask;
+                }
+
                 ForwardOne(ctx, t, logits, false);
                 if (ctx.Pos >= 400)
                 {
@@ -912,136 +1243,13 @@ public sealed class TinyChatLm
                     ForwardOne(ctx, TokCompress, logits, false);
                 }
             }
-        }
 
-        pending++;
-        if (low < WncQuarter)
+            return null;
+        }
+        finally
         {
-            PutBit(0);
-            while (pending > 0) { PutBit(1); pending--; }
+            ReleaseContext(ctx);
         }
-        else
-        {
-            PutBit(1);
-            while (pending > 0) { PutBit(0); pending--; }
-        }
-
-        if (overflow) return null;
-        int totalBytes = Math.Max(1, (bitPos + 7) >> 3);
-        return outBuf.AsSpan(0, totalBytes).ToArray();
-    }
-
-    public byte[]? Decompress(ReadOnlySpan<byte> compIn, int maxOutputBytes = 16384)
-    {
-        if (compIn.IsEmpty) return null;
-
-        var ctx = new InferenceContext(_nLayers, _maxSeqLen, _dModel);
-        int[] logits = new int[MaxVocab];
-        uint[] cdf = new uint[MaxVocab + 1];
-
-        ForwardOne(ctx, TokBos, null, false);
-        ForwardOne(ctx, TokCompress, logits, false);
-
-        int bitPos = 0;
-        int totalBits = compIn.Length * 8;
-        ulong value = 0;
-        for (int i = 0; i < 48; i++)
-        {
-            byte b = 0;
-            if (bitPos < totalBits)
-            {
-                b = (byte)((compIn[bitPos >> 3] >> (7 - (bitPos & 7))) & 1);
-                bitPos++;
-            }
-            value = (value << 1) | b;
-        }
-
-        ulong low = 0;
-        ulong high = WncTopMask;
-        byte[] utf8Out = new byte[maxOutputBytes];
-        int outLen = 0;
-        int V = _vocabSize;
-
-        for (int stepIdx = 0; stepIdx < maxOutputBytes + 16; stepIdx++)
-        {
-            BuildCompressCdf(logits, cdf);
-
-            ulong range = high - low + 1UL;
-            ulong step = range >> CompTotalBits;
-            ulong scaled = (value - low) / step;
-            if (scaled >= CompTotalFreq) scaled = CompTotalFreq - 1UL;
-
-            uint loT = 0, hiT = (uint)(V - 1);
-            while (loT < hiT)
-            {
-                uint mid = (loT + hiT + 1u) >> 1;
-                if (cdf[mid] <= scaled) loT = mid;
-                else hiT = mid - 1u;
-            }
-            ushort t = (ushort)loT;
-            if (t == TokEos)
-            {
-                return utf8Out.AsSpan(0, outLen).ToArray();
-            }
-
-            if (t >= _directCharStart)
-            {
-                int nb = Utf8EncodeOne(_tokenScalars[t], utf8Out.AsSpan(outLen));
-                if (nb < 0) return null;
-                outLen += nb;
-            }
-            else if (t >= ByteOffset && t < _directCharStart)
-            {
-                if (outLen >= utf8Out.Length) return null;
-                utf8Out[outLen++] = (byte)(t - ByteOffset);
-            }
-            else
-            {
-                return null;
-            }
-
-            ulong cLo = cdf[t];
-            ulong cHi = cdf[t + 1];
-            high = (cHi == CompTotalFreq) ? high : (low + step * cHi - 1UL);
-            low = low + step * cLo;
-
-            for (;;)
-            {
-                if ((low & WncHalf) == (high & WncHalf))
-                {
-                    // top bit matched
-                }
-                else if (low >= WncQuarter && high < WncThreeQuarter)
-                {
-                    low -= WncQuarter;
-                    high -= WncQuarter;
-                    value -= WncQuarter;
-                }
-                else
-                {
-                    break;
-                }
-                low = (low << 1) & WncTopMask;
-                high = ((high << 1) | 1UL) & WncTopMask;
-                byte b = 0;
-                if (bitPos < totalBits)
-                {
-                    b = (byte)((compIn[bitPos >> 3] >> (7 - (bitPos & 7))) & 1);
-                    bitPos++;
-                }
-                value = ((value << 1) | b) & WncTopMask;
-            }
-
-            ForwardOne(ctx, t, logits, false);
-            if (ctx.Pos >= 400)
-            {
-                ctx.Pos = 0;
-                ForwardOne(ctx, TokBos, null, false);
-                ForwardOne(ctx, TokCompress, logits, false);
-            }
-        }
-
-        return null;
     }
 
     // -------------------------------------------------------------------------
@@ -1054,8 +1262,34 @@ public sealed class TinyChatLm
         public ushort Tok;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool CandBetter(StegoCand a, StegoCand b) =>
         a.Logit != b.Logit ? a.Logit > b.Logit : a.Tok < b.Tok;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Top20Insert(Span<StegoCand> items, ref uint count, StegoCand c)
+    {
+        if (count == 20u && !CandBetter(c, items[19]))
+            return;
+        uint pos = count < 20u ? count : 19u;
+        while (pos > 0u && CandBetter(c, items[(int)(pos - 1u)]))
+        {
+            items[(int)pos] = items[(int)(pos - 1u)];
+            pos--;
+        }
+        items[(int)pos] = c;
+        if (count < 20u) count++;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Top20Cutoff(ReadOnlySpan<StegoCand> items, uint count)
+    {
+        if (count == 0u) return -2147483647;
+        int gateCut = items[0].Logit - 352;
+        if (count == 20u && items[19].Logit >= gateCut)
+            return items[19].Logit + 1;
+        return gateCut;
+    }
 
     private uint BuildSpokenCdf(
         int[] logits,
@@ -1066,23 +1300,21 @@ public sealed class TinyChatLm
         ushort[] keptToks,
         uint[] cdfOut)
     {
-        Span<StegoCand> cands = stackalloc StegoCand[MaxVocab];
-        uint nCands = 0;
         int V = _vocabSize;
         ushort sp = (ushort)_spaceTokenId;
         ushort prevToken = stepIndex > 0 ? history[stepIndex - 1] : (ushort)0;
         bool afterSep = stepIndex > 0 && prevToken >= _directCharStart &&
-                        IsLeadingOrAfterSpacePunct(_tokenScalars[prevToken]);
+                        (_tokFlags[prevToken] & TfSepPunct) != 0;
 
         Span<byte> blocked = stackalloc byte[MaxVocab];
         Span<byte> recentCnt = stackalloc byte[MaxVocab];
-        blocked.Clear();
-        recentCnt.Clear();
+        blocked.Slice(0, V).Clear();
+        recentCnt.Slice(0, V).Clear();
 
         if (stepIndex >= 2 && history[stepIndex - 1] == history[stepIndex - 2])
         {
             ushort rep = history[stepIndex - 1];
-            if (rep < MaxVocab) blocked[rep] = 1;
+            if (rep < V) blocked[rep] = 1;
         }
         if (stepIndex >= 4)
         {
@@ -1096,7 +1328,7 @@ public sealed class TinyChatLm
                     history[p + 2] == h2 && history[p + 3] == h3)
                 {
                     ushort banned = history[p + 4];
-                    if (banned < MaxVocab && banned != sp)
+                    if (banned < V && banned != sp)
                     {
                         blocked[banned] = 1;
                     }
@@ -1108,7 +1340,7 @@ public sealed class TinyChatLm
         for (int p = winStart; p < stepIndex; p++)
         {
             ushort ht = history[p];
-            if (ht >= _directCharStart && ht < MaxVocab && !IsLeadingOrAfterSpacePunct(_tokenScalars[ht]))
+            if (ht >= _directCharStart && ht < V && (_tokFlags[ht] & TfSepPunct) == 0)
             {
                 if (recentCnt[ht] < 3) recentCnt[ht]++;
             }
@@ -1117,72 +1349,71 @@ public sealed class TinyChatLm
         int rawBestChar = -1000000;
         for (int t = _directCharStart; t < V; t++)
         {
-            if (_tokenScalars[t] != 0 && blocked[t] == 0)
+            byte fl = _tokFlags[t];
+            if ((fl & TfValid) != 0 && (fl & TfPeriod) == 0 && blocked[t] == 0)
             {
-                if (logits[t] > rawBestChar) rawBestChar = logits[t];
+                int l = logits[t];
+                if (l > rawBestChar) rawBestChar = l;
             }
         }
         int rawEosGap = logits[TokEos] - rawBestChar;
         bool atClauseEnd = (rawEosGap >= -416) || (eosBoostQ7 >= 2048);
 
+        Span<StegoCand> topItems = stackalloc StegoCand[20];
+        uint topCount = 0;
+
         if (allowEos && !afterSep && stepIndex > 0 && atClauseEnd)
         {
-            cands[(int)nCands++] = new StegoCand
+            Top20Insert(topItems, ref topCount, new StegoCand
             {
                 Tok = TokEos,
                 Logit = logits[TokEos] + eosBoostQ7
-            };
+            });
         }
+
+        int cutoff = Top20Cutoff(topItems, topCount);
+        bool forbidSep = stepIndex == 0 || afterSep;
 
         for (int t = _directCharStart; t < V; t++)
         {
-            uint sc = _tokenScalars[t];
-            if (sc == 0) continue;
+            int rawL = logits[t];
+            if (rawL < cutoff) continue;
+
+            byte fl = _tokFlags[t];
+            if ((fl & TfValid) == 0 || (fl & TfPeriod) != 0) continue;
             if (blocked[t] != 0) continue;
-            if (stepIndex == 0 && IsLeadingOrAfterSpacePunct(sc)) continue;
-            if (afterSep && IsLeadingOrAfterSpacePunct(sc)) continue;
-            if (stepIndex > 0 && (ushort)t == prevToken && sc >= 0x4E00u && logits[t] < rawBestChar) continue;
-            cands[(int)nCands++] = new StegoCand
+            if (forbidSep && (fl & TfSepPunct) != 0) continue;
+            if (stepIndex > 0 && (ushort)t == prevToken && (fl & TfCjk) != 0 && rawL < rawBestChar) continue;
+
+            int adjL = rawL - recentCnt[t] * 32;
+            if (adjL < cutoff) continue;
+
+            Top20Insert(topItems, ref topCount, new StegoCand
             {
-                Tok = (ushort)t,
-                Logit = logits[t] - recentCnt[t] * 32
-            };
+                Logit = adjL,
+                Tok = (ushort)t
+            });
+            cutoff = Top20Cutoff(topItems, topCount);
         }
 
-        if (nCands == 0)
+        if (topCount == 0u)
         {
             for (int t = _directCharStart; t < V; t++)
             {
-                uint sc = _tokenScalars[t];
-                if (sc == 0 || IsLeadingOrAfterSpacePunct(sc)) continue;
-                cands[(int)nCands++] = new StegoCand { Logit = logits[t], Tok = (ushort)t };
-                if (nCands >= 16) break;
+                byte fl = _tokFlags[t];
+                if ((fl & TfValid) == 0 || (fl & (TfSepPunct | TfPeriod)) != 0) continue;
+                Top20Insert(topItems, ref topCount, new StegoCand { Logit = logits[t], Tok = (ushort)t });
+                if (topCount >= 16u) break;
             }
         }
 
-        for (int gi = 0; gi < CiuraGaps.Length; gi++)
-        {
-            uint gap = CiuraGaps[gi];
-            for (uint i = gap; i < nCands; i++)
-            {
-                StegoCand temp = cands[(int)i];
-                uint j = i;
-                while (j >= gap && CandBetter(temp, cands[(int)(j - gap)]))
-                {
-                    cands[(int)j] = cands[(int)(j - gap)];
-                    j -= gap;
-                }
-                cands[(int)j] = temp;
-            }
-        }
-
-        int maxL = cands[0].Logit;
-        uint capN = nCands < 20u ? nCands : 20u;
+        int maxL = topItems[0].Logit;
+        uint capN = topCount;
         uint eligibleN = 0;
         ulong totalW = 0;
         for (uint i = 0; i < capN; i++)
         {
-            int rawDiff = cands[(int)i].Logit - maxL;
+            int rawDiff = topItems[(int)i].Logit - maxL;
             if (i >= 1u && rawDiff < -352) break;
             int scaledDiff = (rawDiff * 64) >> 7;
             int idx = ClampI32(scaledDiff + ExpMaxDelta, 0, ExpMaxDelta);
@@ -1198,11 +1429,11 @@ public sealed class TinyChatLm
 
         for (uint i = 0; i < eligibleN; i++)
         {
-            int scaledDiff = ((cands[(int)i].Logit - maxL) * 64) >> 7;
+            int scaledDiff = ((topItems[(int)i].Logit - maxL) * 64) >> 7;
             int idx = ClampI32(scaledDiff + ExpMaxDelta, 0, ExpMaxDelta);
             uint w = _expLutQ15[idx];
             if (w == 0) w = 1;
-            keptToks[K] = cands[(int)i].Tok;
+            keptToks[K] = topItems[(int)i].Tok;
             rawW[(int)K] = w;
             keptSumW += w;
             K++;
@@ -1348,13 +1579,13 @@ public sealed class TinyChatLm
         while (pos < utf8Text.Length)
         {
             int nb = Utf8DecodeOne(utf8Text[pos..], out uint sc);
-            if (nb <= 0) return false;
+            if (nb <= 0 || sc == 0x3002u) return false;
             int tok = HashLookup(sc);
             if (tok < _directCharStart) return false;
-            if (charCount == 0 && IsLeadingOrAfterSpacePunct(sc)) return false;
+            if (charCount == 0 && (_tokFlags[tok] & TfSepPunct) != 0) return false;
             if (charCount > 0 && prevTok >= _directCharStart &&
-                IsLeadingOrAfterSpacePunct(_tokenScalars[prevTok]) &&
-                IsLeadingOrAfterSpacePunct(sc)) return false;
+                (_tokFlags[prevTok] & TfSepPunct) != 0 &&
+                (_tokFlags[tok] & TfSepPunct) != 0) return false;
             prevTok = (ushort)tok;
             charCount++;
             pos += nb;
@@ -1367,7 +1598,8 @@ public sealed class TinyChatLm
         int personaToken,
         ReadOnlySpan<byte> sivPacket,
         ushort rawPayloadLen,
-        ReadOnlySpan<byte> tailSeed16)
+        ReadOnlySpan<byte> tailSeed16,
+        Action<string>? onDelta = null)
     {
         if (personaToken < TokPLife || personaToken > TokPBiz) return null;
         int hdrLen = rawPayloadLen <= 127 ? 3 : 4;
@@ -1380,128 +1612,149 @@ public sealed class TinyChatLm
         int srcBitPos = 0;
         int packetBits = sivPacket.Length * 8;
         var st = new SettledTracker(sivPacket.Length + 64);
-        var ctx = new InferenceContext(_nLayers, _maxSeqLen, _dModel);
 
-        int[] logits = new int[MaxVocab];
-        ushort[] keptToks = new ushort[StegoMaxKeep];
-        uint[] cdf = new uint[StegoMaxKeep + 1];
-
-        ForwardOne(ctx, TokBos, null, true);
-        ForwardOne(ctx, (ushort)personaToken, logits, true);
-
-        ulong value = 0;
-        for (int i = 0; i < 48; i++)
+        InferenceContext ctx = AcquireContext();
+        try
         {
-            byte b;
-            if (srcBitPos < packetBits)
+            int[] logits = ctx.Logits;
+            ushort[] keptToks = ctx.KeptToks;
+            uint[] cdf = ctx.StegoCdf;
+            ushort[] history = ctx.History;
+
+            ForwardOne(ctx, TokBos, null, true);
+            ForwardOne(ctx, (ushort)personaToken, logits, true);
+
+            ulong value = 0;
+            for (int i = 0; i < 48; i++)
             {
-                b = (byte)((sivPacket[srcBitPos >> 3] >> (7 - (srcBitPos & 7))) & 1);
-                srcBitPos++;
-            }
-            else
-            {
-                b = rng.NextBit();
-            }
-            value = (value << 1) | b;
-        }
-
-        ulong low = 0;
-        ulong high = WncTopMask;
-        ulong pending = 0;
-        int outCap = Math.Max(sivPacket.Length * 24 + 512, 2048);
-        byte[] utf8Out = new byte[outCap];
-        int outLen = 0;
-        ushort[] history = new ushort[4096];
-
-        for (int stepIdx = 0; stepIdx < 4096; stepIdx++)
-        {
-            st.ComputeEosPolicy(out bool allowEos, out int eosBoost);
-            uint K = BuildSpokenCdf(logits, history, stepIdx, allowEos, eosBoost, keptToks, cdf);
-
-            ulong range = high - low + 1UL;
-            ulong step = range >> StegoTotalBits;
-            ulong scaled = (value - low) / step;
-            if (scaled >= StegoTotalFreq) scaled = StegoTotalFreq - 1UL;
-
-            uint chosenIdx = 0;
-            for (uint i = 0; i < K; i++)
-            {
-                if (scaled >= cdf[i] && scaled < cdf[i + 1])
-                {
-                    chosenIdx = i;
-                    break;
-                }
-            }
-            ushort chosenTok = keptToks[chosenIdx];
-            if (chosenTok == TokEos)
-            {
-                return Encoding.UTF8.GetString(utf8Out, 0, outLen);
-            }
-
-            if (allowEos)
-            {
-                st.PostTargetSteps++;
-            }
-
-            int nb = Utf8EncodeOne(_tokenScalars[chosenTok], utf8Out.AsSpan(outLen));
-            if (nb < 0) return null;
-            outLen += nb;
-            history[stepIdx] = chosenTok;
-
-            ulong cLo = cdf[chosenIdx];
-            ulong cHi = cdf[chosenIdx + 1];
-            high = (cHi == StegoTotalFreq) ? high : (low + step * cHi - 1UL);
-            low = low + step * cLo;
-
-            for (;;)
-            {
-                if ((low & WncHalf) == (high & WncHalf))
-                {
-                    byte b = (byte)((low >> 47) & 1UL);
-                    st.PushBit(b);
-                    while (pending > 0)
-                    {
-                        st.PushBit((byte)(b ^ 1));
-                        pending--;
-                    }
-                }
-                else if (low >= WncQuarter && high < WncThreeQuarter)
-                {
-                    pending++;
-                    low -= WncQuarter;
-                    high -= WncQuarter;
-                    value -= WncQuarter;
-                }
-                else
-                {
-                    break;
-                }
-                low = (low << 1) & WncTopMask;
-                high = ((high << 1) | 1UL) & WncTopMask;
-                byte nbBit;
+                byte b;
                 if (srcBitPos < packetBits)
                 {
-                    nbBit = (byte)((sivPacket[srcBitPos >> 3] >> (7 - (srcBitPos & 7))) & 1);
+                    b = (byte)((sivPacket[srcBitPos >> 3] >> (7 - (srcBitPos & 7))) & 1);
                     srcBitPos++;
                 }
                 else
                 {
-                    nbBit = rng.NextBit();
+                    b = rng.NextBit();
                 }
-                value = ((value << 1) | nbBit) & WncTopMask;
+                value = (value << 1) | b;
             }
 
-            if (st.InvalidHeader) return null;
-            ForwardOne(ctx, chosenTok, logits, true);
-            if ((ctx.Pos >= 320 && chosenTok == (ushort)_spaceTokenId) || ctx.Pos >= 400)
+            ulong low = 0;
+            ulong high = WncTopMask;
+            ulong pending = 0;
+            int outCap = Math.Max(sivPacket.Length * 24 + 512, 2048);
+            byte[] utf8Out = new byte[outCap];
+            int outLen = 0;
+            int flushedLen = 0;
+            int toksSinceFlush = 0;
+
+            for (int stepIdx = 0; stepIdx < 4096; stepIdx++)
             {
-                ctx.Pos = 0;
-                ForwardOne(ctx, TokBos, null, true);
-                ForwardOne(ctx, (ushort)personaToken, logits, true);
-            }
-        }
+                st.ComputeEosPolicy(out bool allowEos, out int eosBoost);
+                uint K = BuildSpokenCdf(logits, history, stepIdx, allowEos, eosBoost, keptToks, cdf);
 
-        return null;
+                ulong range = high - low + 1UL;
+                ulong step = range >> StegoTotalBits;
+                ulong scaled = (value - low) / step;
+                if (scaled >= StegoTotalFreq) scaled = StegoTotalFreq - 1UL;
+
+                uint chosenIdx = 0;
+                for (uint i = 0; i < K; i++)
+                {
+                    if (scaled >= cdf[i] && scaled < cdf[i + 1])
+                    {
+                        chosenIdx = i;
+                        break;
+                    }
+                }
+                ushort chosenTok = keptToks[chosenIdx];
+                if (chosenTok == TokEos)
+                {
+                    if (onDelta is not null && outLen > flushedLen)
+                    {
+                        onDelta(Encoding.UTF8.GetString(utf8Out, flushedLen, outLen - flushedLen));
+                    }
+                    return Encoding.UTF8.GetString(utf8Out, 0, outLen);
+                }
+
+                if (allowEos)
+                {
+                    st.PostTargetSteps++;
+                }
+
+                int nb = Utf8EncodeOne(_tokenScalars[chosenTok], utf8Out.AsSpan(outLen));
+                if (nb < 0) return null;
+                outLen += nb;
+                history[stepIdx] = chosenTok;
+                toksSinceFlush++;
+
+                if (onDelta is not null && (toksSinceFlush >= 12 || (toksSinceFlush >= 5 && (_tokFlags[chosenTok] & TfSepPunct) != 0)))
+                {
+                    onDelta(Encoding.UTF8.GetString(utf8Out, flushedLen, outLen - flushedLen));
+                    flushedLen = outLen;
+                    toksSinceFlush = 0;
+                }
+
+                ulong cLo = cdf[chosenIdx];
+                ulong cHi = cdf[chosenIdx + 1];
+                high = (cHi == StegoTotalFreq) ? high : (low + step * cHi - 1UL);
+                low = low + step * cLo;
+
+                for (;;)
+                {
+                    if ((low & WncHalf) == (high & WncHalf))
+                    {
+                        byte b = (byte)((low >> 47) & 1UL);
+                        st.PushBit(b);
+                        while (pending > 0)
+                        {
+                            st.PushBit((byte)(b ^ 1));
+                            pending--;
+                        }
+                    }
+                    else if (low >= WncQuarter && high < WncThreeQuarter)
+                    {
+                        pending++;
+                        low -= WncQuarter;
+                        high -= WncQuarter;
+                        value -= WncQuarter;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    low = (low << 1) & WncTopMask;
+                    high = ((high << 1) | 1UL) & WncTopMask;
+                    byte nbBit;
+                    if (srcBitPos < packetBits)
+                    {
+                        nbBit = (byte)((sivPacket[srcBitPos >> 3] >> (7 - (srcBitPos & 7))) & 1);
+                        srcBitPos++;
+                    }
+                    else
+                    {
+                        nbBit = rng.NextBit();
+                    }
+                    value = ((value << 1) | nbBit) & WncTopMask;
+                }
+
+                if (st.InvalidHeader) return null;
+                ForwardOne(ctx, chosenTok, logits, true);
+                if ((ctx.Pos >= 320 && chosenTok == (ushort)_spaceTokenId) || ctx.Pos >= 400)
+                {
+                    ctx.Pos = 0;
+                    ForwardOne(ctx, TokBos, null, true);
+                    ForwardOne(ctx, (ushort)personaToken, logits, true);
+                }
+            }
+
+            return null;
+        }
+        finally
+        {
+            ReleaseContext(ctx);
+        }
     }
 
     public byte[]? DecodeSpoken(int personaToken, ReadOnlySpan<byte> utf8Spoken)
@@ -1524,90 +1777,97 @@ public sealed class TinyChatLm
 
         int outCap = Math.Min(Math.Max(utf8Spoken.Length + 64, 512), 4160);
         var st = new SettledTracker(outCap);
-        var ctx = new InferenceContext(_nLayers, _maxSeqLen, _dModel);
 
-        int[] logits = new int[MaxVocab];
-        ushort[] keptToks = new ushort[StegoMaxKeep];
-        uint[] cdf = new uint[StegoMaxKeep + 1];
-
-        ForwardOne(ctx, TokBos, null, true);
-        ForwardOne(ctx, (ushort)personaToken, logits, true);
-
-        ulong low = 0;
-        ulong high = WncTopMask;
-        ulong pending = 0;
-
-        for (int stepIdx = 0; stepIdx < nToks; stepIdx++)
+        InferenceContext ctx = AcquireContext();
+        try
         {
-            st.ComputeEosPolicy(out bool allowEos, out int eosBoost);
-            uint K = BuildSpokenCdf(logits, toks, stepIdx, allowEos, eosBoost, keptToks, cdf);
+            int[] logits = ctx.Logits;
+            ushort[] keptToks = ctx.KeptToks;
+            uint[] cdf = ctx.StegoCdf;
 
-            ushort targetTok = toks[stepIdx];
-            int foundIdx = -1;
-            for (uint i = 0; i < K; i++)
+            ForwardOne(ctx, TokBos, null, true);
+            ForwardOne(ctx, (ushort)personaToken, logits, true);
+
+            ulong low = 0;
+            ulong high = WncTopMask;
+            ulong pending = 0;
+
+            for (int stepIdx = 0; stepIdx < nToks; stepIdx++)
             {
-                if (keptToks[i] == targetTok)
+                st.ComputeEosPolicy(out bool allowEos, out int eosBoost);
+                uint K = BuildSpokenCdf(logits, toks, stepIdx, allowEos, eosBoost, keptToks, cdf);
+
+                ushort targetTok = toks[stepIdx];
+                int foundIdx = -1;
+                for (uint i = 0; i < K; i++)
                 {
-                    foundIdx = (int)i;
-                    break;
-                }
-            }
-            if (foundIdx < 0) return null;
-
-            if (allowEos)
-            {
-                st.PostTargetSteps++;
-            }
-            ulong range = high - low + 1UL;
-            ulong step = range >> StegoTotalBits;
-            ulong cLo = cdf[foundIdx];
-            ulong cHi = cdf[foundIdx + 1];
-            high = (cHi == StegoTotalFreq) ? high : (low + step * cHi - 1UL);
-            low = low + step * cLo;
-
-            for (;;)
-            {
-                if ((low & WncHalf) == (high & WncHalf))
-                {
-                    byte b = (byte)((low >> 47) & 1UL);
-                    st.PushBit(b);
-                    while (pending > 0)
+                    if (keptToks[i] == targetTok)
                     {
-                        st.PushBit((byte)(b ^ 1));
-                        pending--;
+                        foundIdx = (int)i;
+                        break;
                     }
                 }
-                else if (low >= WncQuarter && high < WncThreeQuarter)
+                if (foundIdx < 0) return null;
+
+                if (allowEos)
                 {
-                    pending++;
-                    low -= WncQuarter;
-                    high -= WncQuarter;
+                    st.PostTargetSteps++;
                 }
-                else
+                ulong range = high - low + 1UL;
+                ulong step = range >> StegoTotalBits;
+                ulong cLo = cdf[foundIdx];
+                ulong cHi = cdf[foundIdx + 1];
+                high = (cHi == StegoTotalFreq) ? high : (low + step * cHi - 1UL);
+                low = low + step * cLo;
+
+                for (;;)
                 {
-                    break;
+                    if ((low & WncHalf) == (high & WncHalf))
+                    {
+                        byte b = (byte)((low >> 47) & 1UL);
+                        st.PushBit(b);
+                        while (pending > 0)
+                        {
+                            st.PushBit((byte)(b ^ 1));
+                            pending--;
+                        }
+                    }
+                    else if (low >= WncQuarter && high < WncThreeQuarter)
+                    {
+                        pending++;
+                        low -= WncQuarter;
+                        high -= WncQuarter;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    low = (low << 1) & WncTopMask;
+                    high = ((high << 1) | 1UL) & WncTopMask;
                 }
-                low = (low << 1) & WncTopMask;
-                high = ((high << 1) | 1UL) & WncTopMask;
+
+                if (st.InvalidHeader) return null;
+                if (stepIdx + 1 < nToks)
+                {
+                    ForwardOne(ctx, targetTok, logits, true);
+                    if ((ctx.Pos >= 320 && targetTok == (ushort)_spaceTokenId) || ctx.Pos >= 400)
+                    {
+                        ctx.Pos = 0;
+                        ForwardOne(ctx, TokBos, null, true);
+                        ForwardOne(ctx, (ushort)personaToken, logits, true);
+                    }
+                }
             }
 
-            if (st.InvalidHeader) return null;
-            if (stepIdx + 1 < nToks)
-            {
-                ForwardOne(ctx, targetTok, logits, true);
-                if ((ctx.Pos >= 320 && targetTok == (ushort)_spaceTokenId) || ctx.Pos >= 400)
-                {
-                    ctx.Pos = 0;
-                    ForwardOne(ctx, TokBos, null, true);
-                    ForwardOne(ctx, (ushort)personaToken, logits, true);
-                }
-            }
+            st.ComputeEosPolicy(out bool finalAllowEos, out _);
+            if (!finalAllowEos) return null;
+
+            int byteLen = st.TargetBits >> 3;
+            return st.Bytes.AsSpan(0, byteLen).ToArray();
         }
-
-        st.ComputeEosPolicy(out bool finalAllowEos, out _);
-        if (!finalAllowEos) return null;
-
-        int byteLen = st.TargetBits >> 3;
-        return st.Bytes.AsSpan(0, byteLen).ToArray();
+        finally
+        {
+            ReleaseContext(ctx);
+        }
     }
 }

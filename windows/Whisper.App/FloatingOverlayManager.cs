@@ -19,6 +19,13 @@ public sealed class FloatingOverlayManager : IDisposable
     private Window? _activeWindow;
     private IntPtr _activeHwnd;
     private DispatcherTimer? _autoDismissTimer;
+    private DispatcherTimer? _streamRevealTimer;
+    private TextBox? _streamBodyBox;
+    private Border? _streamPulseDot;
+    private string _streamLatestFullText = "";
+    private int _streamRevealedUtf16;
+    private bool _streamProducerDone;
+    private Win32Interop.RECT _streamAnchorRect;
 
     private IntPtr _keyboardHook = IntPtr.Zero;
     private IntPtr _mouseHook = IntPtr.Zero;
@@ -40,6 +47,13 @@ public sealed class FloatingOverlayManager : IDisposable
     {
         _autoDismissTimer?.Stop();
         _autoDismissTimer = null;
+        _streamRevealTimer?.Stop();
+        _streamRevealTimer = null;
+        _streamBodyBox = null;
+        _streamPulseDot = null;
+        _streamLatestFullText = "";
+        _streamRevealedUtf16 = 0;
+        _streamProducerDone = false;
         UninstallHooks();
 
         if (_pickerProfiles is not null && !_pickerHandled)
@@ -64,9 +78,46 @@ public sealed class FloatingOverlayManager : IDisposable
 
     public void Dispose() => Dismiss();
 
-    public void ShowDecrypted(string plaintext, string? matchedProfileName, Win32Interop.RECT anchorRect)
+    public void ShowDecrypted(string plaintext, string? matchedProfileName, Win32Interop.RECT anchorRect) =>
+        UpdateStreamingDecrypted(plaintext, matchedProfileName, isFinal: true, anchorRect);
+
+    public void UpdateStreamingDecrypted(
+        string partialOrFinalText,
+        string? matchedProfileName,
+        bool isFinal,
+        Win32Interop.RECT anchorRect)
     {
+        if (_streamBodyBox is not null && _activeWindow is not null)
+        {
+            _streamLatestFullText = partialOrFinalText;
+            _streamProducerDone = isFinal;
+            _streamAnchorRect = anchorRect;
+            if (_streamRevealTimer is null && (_streamRevealedUtf16 < _streamLatestFullText.Length || !isFinal))
+            {
+                StartStreamRevealTimer();
+            }
+            else if (isFinal && _streamRevealedUtf16 >= _streamLatestFullText.Length)
+            {
+                if (_streamPulseDot is not null) _streamPulseDot.Visibility = Visibility.Collapsed;
+                RepositionActiveWindowAbove(_streamAnchorRect);
+            }
+            return;
+        }
+
         Dismiss();
+
+        _streamLatestFullText = partialOrFinalText;
+        _streamProducerDone = isFinal;
+        _streamAnchorRect = anchorRect;
+
+        int initLen = Math.Min(partialOrFinalText.Length, Math.Clamp((partialOrFinalText.Length + 5) / 6, 2, 6));
+        if (initLen < partialOrFinalText.Length && initLen > 0 && char.IsHighSurrogate(partialOrFinalText[initLen - 1]))
+        {
+            initLen++;
+        }
+        _streamRevealedUtf16 = initLen;
+        string initialSlice = partialOrFinalText[..initLen];
+        bool doneImmediately = isFinal && (initLen >= partialOrFinalText.Length);
 
         bool copied = false;
         var copyIcon = new TextBlock
@@ -99,7 +150,17 @@ public sealed class FloatingOverlayManager : IDisposable
         };
         copyBtn.MouseLeftButtonUp += (_, _) =>
         {
-            SystemTextBridge.CopySensitiveText(plaintext, autoClearSeconds: 30);
+            string fullToCopy = _streamLatestFullText;
+            SystemTextBridge.CopySensitiveText(fullToCopy, autoClearSeconds: 30);
+            if (_streamBodyBox is not null)
+            {
+                _streamBodyBox.Text = fullToCopy;
+                _streamRevealedUtf16 = fullToCopy.Length;
+                _streamRevealTimer?.Stop();
+                _streamRevealTimer = null;
+                if (_streamPulseDot is not null) _streamPulseDot.Visibility = Visibility.Collapsed;
+                RepositionActiveWindowAbove(_streamAnchorRect);
+            }
             copied = true;
             copyIcon.Text = "✓";
             copyIcon.Foreground = MakeBrush("#34D399");
@@ -173,6 +234,19 @@ public sealed class FloatingOverlayManager : IDisposable
             });
         }
 
+        var pulseDot = new Border
+        {
+            Width = 6,
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = MakeBrush("#38BDF8"),
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = doneImmediately ? Visibility.Collapsed : Visibility.Visible
+        };
+        leftHeader.Children.Add(pulseDot);
+        _streamPulseDot = pulseDot;
+
         var rightHeader = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -189,7 +263,7 @@ public sealed class FloatingOverlayManager : IDisposable
 
         var bodyBox = new TextBox
         {
-            Text = plaintext,
+            Text = initialSlice,
             IsReadOnly = true,
             TextWrapping = TextWrapping.Wrap,
             Background = Brushes.Transparent,
@@ -205,6 +279,7 @@ public sealed class FloatingOverlayManager : IDisposable
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
+        _streamBodyBox = bodyBox;
 
         var stack = new StackPanel();
         stack.Children.Add(headerGrid);
@@ -230,6 +305,83 @@ public sealed class FloatingOverlayManager : IDisposable
                 return false;
             },
             onOutsideClick: () => win.Dispatcher.BeginInvoke(Dismiss));
+
+        if (!doneImmediately)
+        {
+            StartStreamRevealTimer();
+        }
+    }
+
+    private void StartStreamRevealTimer()
+    {
+        _streamRevealTimer?.Stop();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        timer.Tick += (_, _) => TickStreamReveal();
+        _streamRevealTimer = timer;
+        timer.Start();
+    }
+
+    private void TickStreamReveal()
+    {
+        if (_streamBodyBox is null || _activeWindow is null)
+        {
+            _streamRevealTimer?.Stop();
+            _streamRevealTimer = null;
+            return;
+        }
+
+        int total = _streamLatestFullText.Length;
+        if (_streamRevealedUtf16 < total)
+        {
+            int rem = total - _streamRevealedUtf16;
+            int step = Math.Max(3, (rem + 4) / 5);
+            int next = Math.Min(total, _streamRevealedUtf16 + step);
+            if (next < total && next > 0 && char.IsHighSurrogate(_streamLatestFullText[next - 1]))
+            {
+                next++;
+            }
+            _streamRevealedUtf16 = next;
+            _streamBodyBox.Text = _streamLatestFullText[..next];
+            RepositionActiveWindowAbove(_streamAnchorRect);
+        }
+
+        if (_streamProducerDone && _streamRevealedUtf16 >= total)
+        {
+            if (_streamPulseDot is not null) _streamPulseDot.Visibility = Visibility.Collapsed;
+            _streamRevealTimer?.Stop();
+            _streamRevealTimer = null;
+        }
+    }
+
+    private void RepositionActiveWindowAbove(Win32Interop.RECT anchorRect)
+    {
+        if (_activeWindow is null || _activeHwnd == IntPtr.Zero) return;
+        _activeWindow.UpdateLayout();
+
+        var centerPt = new Win32Interop.POINT
+        {
+            X = (anchorRect.Left + anchorRect.Right) / 2,
+            Y = (anchorRect.Top + anchorRect.Bottom) / 2
+        };
+        var (scaleX, scaleY) = Win32Interop.GetMonitorScale(centerPt);
+        int physW = Math.Max(40, (int)Math.Ceiling(_activeWindow.ActualWidth * scaleX));
+        int physH = Math.Max(30, (int)Math.Ceiling(_activeWindow.ActualHeight * scaleY));
+        Win32Interop.RECT work = GetMonitorWorkArea(centerPt);
+
+        int x = centerPt.X - physW / 2;
+        int y = anchorRect.Top - physH - 4;
+        if (y < work.Top + 6)
+        {
+            y = anchorRect.Bottom + 4;
+        }
+        x = Math.Clamp(x, work.Left + 8, Math.Max(work.Left + 8, work.Right - physW - 8));
+        y = Math.Clamp(y, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - physH - 8));
+
+        Win32Interop.SetWindowPos(
+            _activeHwnd,
+            Win32Interop.HWND_TOPMOST,
+            x, y, 0, 0,
+            Win32Interop.SWP_NOSIZE | Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW);
     }
 
     public void ShowProfilePicker(

@@ -136,6 +136,230 @@ public final class SystemTextBridge {
         }
     }
 
+    /// Live 60fps streaming in-place replacement session:
+    /// - Uses writable Accessibility `kAXSelectedTextAttribute` when supported (100% immune to IME, zero clipboard).
+    /// - Otherwise streams pure non-ASCII-alpha Unicode slices via `CGEventKeyboardSetUnicodeString` (e.g. WeChat 4.0).
+    /// - Falls back to live HUD preview + atomic Cmd+V paste only when a non-AX target receives ASCII letters (`[A-Za-z]`)
+    ///   that could otherwise trigger Chinese Pinyin IME pre-edit composition.
+    public final class StreamingReplacementSession {
+        private enum DeliveryMode {
+            case accessibility(AXUIElement)
+            case unicodeKeyEvents
+            case atomicPasteFallback
+        }
+
+        private let lock = NSLock()
+        private let savedPasteboard: PasteboardSnapshot?
+        private let onFallbackPreview: ((String) -> Void)?
+        private var mode: DeliveryMode
+        private var pendingChars: [Character] = []
+        private var accumulatedFull = ""
+        private var producerFinished = false
+        private var workerRunning = false
+        private var modifiersReleased = false
+        private var completionHandler: (() -> Void)?
+
+        fileprivate init(
+            focusedAXElement: AXUIElement?,
+            allowUnicodeKeyEvents: Bool,
+            savedPasteboard: PasteboardSnapshot?,
+            onFallbackPreview: ((String) -> Void)?
+        ) {
+            self.savedPasteboard = savedPasteboard
+            self.onFallbackPreview = onFallbackPreview
+            if let el = focusedAXElement {
+                self.mode = .accessibility(el)
+            } else if allowUnicodeKeyEvents {
+                self.mode = .unicodeKeyEvents
+            } else {
+                self.mode = .atomicPasteFallback
+            }
+        }
+
+        public func appendDelta(_ delta: String) {
+            guard !delta.isEmpty else { return }
+            var previewSnapshot: String?
+            var shouldStartWorker = false
+
+            lock.lock()
+            accumulatedFull += delta
+            if case .atomicPasteFallback = mode {
+                previewSnapshot = accumulatedFull
+            } else {
+                pendingChars.append(contentsOf: delta)
+                if !workerRunning {
+                    workerRunning = true
+                    shouldStartWorker = true
+                }
+            }
+            lock.unlock()
+
+            if let preview = previewSnapshot {
+                DispatchQueue.main.async { [onFallbackPreview] in
+                    onFallbackPreview?(preview)
+                }
+            }
+            if shouldStartWorker {
+                startDrainWorker()
+            }
+        }
+
+        public func finish(finalText: String, completion: @escaping () -> Void) {
+            var immediateFallbackText: String?
+            var shouldStartWorker = false
+
+            lock.lock()
+            if accumulatedFull.isEmpty && !finalText.isEmpty {
+                accumulatedFull = finalText
+                if case .atomicPasteFallback = mode {
+                    // Handled below
+                } else {
+                    pendingChars.append(contentsOf: finalText)
+                }
+            }
+            producerFinished = true
+            completionHandler = completion
+
+            if case .atomicPasteFallback = mode {
+                immediateFallbackText = finalText
+            } else if !workerRunning {
+                workerRunning = true
+                shouldStartWorker = true
+            }
+            lock.unlock()
+
+            if let full = immediateFallbackText {
+                DispatchQueue.main.async { [savedPasteboard] in
+                    SystemTextBridge.replaceSelection(with: full, existingSnapshot: savedPasteboard, completion: completion)
+                }
+            } else if shouldStartWorker {
+                startDrainWorker()
+            }
+        }
+
+        private func startDrainWorker() {
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                self?.drainLoop()
+            }
+        }
+
+        private func drainLoop() {
+            var isFirstSlice = true
+
+            while true {
+                lock.lock()
+                if !modifiersReleased {
+                    modifiersReleased = true
+                    lock.unlock()
+                    SystemTextBridge.waitForPhysicalModifiersRelease(maxWait: 0.22)
+                    lock.lock()
+                }
+
+                if pendingChars.isEmpty {
+                    if producerFinished {
+                        workerRunning = false
+                        let done = completionHandler
+                        completionHandler = nil
+                        let snap = savedPasteboard
+                        lock.unlock()
+                        DispatchQueue.main.async {
+                            SystemTextBridge.restorePasteboard(snap)
+                            done?()
+                        }
+                        return
+                    }
+                    workerRunning = false
+                    lock.unlock()
+                    return
+                }
+
+                let rem = pendingChars.count
+                let step = max(4, min(14, (rem + 5) / 6))
+                let slice = String(pendingChars.prefix(step))
+                pendingChars.removeFirst(min(step, rem))
+                let currentMode = mode
+                lock.unlock()
+
+                var delivered = false
+                switch currentMode {
+                case .accessibility(let element):
+                    let err = AXUIElementSetAttributeValue(
+                        element,
+                        kAXSelectedTextAttribute as CFString,
+                        slice as CFTypeRef
+                    )
+                    if err == .success {
+                        delivered = true
+                    } else if isFirstSlice {
+                        // Focused control rejected AX write before altering any text: switch fallback cleanly
+                        let hasASCIIAlpha = Self.containsASCIIAlpha(slice)
+                        lock.lock()
+                        pendingChars.insert(contentsOf: slice, at: 0)
+                        if !hasASCIIAlpha {
+                            mode = .unicodeKeyEvents
+                        } else {
+                            mode = .atomicPasteFallback
+                            let finished = producerFinished
+                            let full = accumulatedFull
+                            let done = completionHandler
+                            completionHandler = nil
+                            workerRunning = false
+                            let snap = savedPasteboard
+                            lock.unlock()
+                            if finished, let done = done {
+                                DispatchQueue.main.async {
+                                    SystemTextBridge.replaceSelection(with: full, existingSnapshot: snap, completion: done)
+                                }
+                            } else {
+                                DispatchQueue.main.async { [onFallbackPreview] in
+                                    onFallbackPreview?(full)
+                                }
+                            }
+                            return
+                        }
+                        lock.unlock()
+                        continue
+                    }
+
+                case .unicodeKeyEvents:
+                    SystemTextBridge.postUnicodeString(slice)
+                    delivered = true
+
+                case .atomicPasteFallback:
+                    return
+                }
+
+                if delivered {
+                    isFirstSlice = false
+                    Thread.sleep(forTimeInterval: 0.015)
+                }
+            }
+        }
+
+        private static func containsASCIIAlpha(_ s: String) -> Bool {
+            for b in s.utf8 {
+                if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    public static func beginStreamingReplacement(
+        existingSnapshot: PasteboardSnapshot?,
+        allowUnicodeKeyEvents: Bool,
+        onFallbackPreview: ((String) -> Void)? = nil
+    ) -> StreamingReplacementSession {
+        let writableAX = queryWritableFocusedAXElement()
+        return StreamingReplacementSession(
+            focusedAXElement: writableAX,
+            allowUnicodeKeyEvents: allowUnicodeKeyEvents,
+            savedPasteboard: existingSnapshot,
+            onFallbackPreview: onFallbackPreview
+        )
+    }
+
     public static func restorePasteboard(_ snapshot: PasteboardSnapshot?) {
         guard let snapshot = snapshot else { return }
         let pb = NSPasteboard.general
@@ -220,6 +444,51 @@ public final class SystemTextBridge {
         keyDown.post(tap: .cgSessionEventTap)
         usleep(14_000)
         keyUp.post(tap: .cgSessionEventTap)
+    }
+
+    private static func postUnicodeString(_ text: String) {
+        guard !text.isEmpty, let source = CGEventSource(stateID: .privateState) else { return }
+        let utf16 = Array(text.utf16)
+        var idx = 0
+        while idx < utf16.count {
+            var end = min(idx + 14, utf16.count)
+            // Never split a UTF-16 surrogate pair across two CGEvents
+            if end < utf16.count && (utf16[end - 1] >= 0xD800 && utf16[end - 1] <= 0xDBFF) {
+                end += 1
+            }
+            var chunk = Array(utf16[idx..<end])
+            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
+                down.flags = []
+                up.flags = []
+                down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                down.post(tap: .cgSessionEventTap)
+                usleep(1_500)
+                up.post(tap: .cgSessionEventTap)
+                usleep(1_500)
+            }
+            idx = end
+        }
+    }
+
+    private static func queryWritableFocusedAXElement() -> AXUIElement? {
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedObj: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedObj
+        ) == .success, let focused = focusedObj else {
+            return nil
+        }
+        let element = focused as! AXUIElement
+        var settable = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success,
+           settable.boolValue {
+            return element
+        }
+        return nil
     }
 
     /// Fallback rect around the mouse cursor with generous upward clearance so the popover sits cleanly above the text line.

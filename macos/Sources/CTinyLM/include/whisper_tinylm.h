@@ -24,6 +24,13 @@ extern "C" {
 
 typedef struct whisper_tinylm whisper_tinylm_t;
 
+/// Streaming callback invoked with valid UTF-8 delta slices as tokens are generated/decoded.
+typedef void (*whisper_tinylm_stream_cb)(
+    const uint8_t *utf8_delta,
+    size_t delta_len,
+    void *user_data
+);
+
 /// Loads a frozen WTLM v1 integer model from a file path.
 /// Returns NULL if the file does not exist or fails header/size validation.
 whisper_tinylm_t *whisper_tinylm_load_file(const char *path);
@@ -65,6 +72,17 @@ int whisper_tinylm_decompress(
     size_t out_cap
 );
 
+/// Decompresses a neural-compressed buffer while streaming valid UTF-8 chunks via `on_delta` (if non-NULL).
+int whisper_tinylm_decompress_stream(
+    const whisper_tinylm_t *model,
+    const uint8_t *comp_in,
+    size_t comp_len,
+    uint8_t *utf8_out,
+    size_t out_cap,
+    whisper_tinylm_stream_cb on_delta,
+    void *user_data
+);
+
 /// Encodes a framed SIV packet (`salt16[2] || masked_len16[2] || payload[payload_len]`,
 /// where `payload_len >= 6` and `total packet_len == 4 + payload_len`) into natural
 /// persona-conditioned spoken UTF-8 text via settled-bit zero-distortion range steganography.
@@ -80,6 +98,20 @@ int whisper_tinylm_encode_spoken(
     const uint8_t *tail_seed16,
     uint8_t *utf8_out,
     size_t out_cap
+);
+
+/// Same as `whisper_tinylm_encode_spoken`, invoking `on_delta` (if non-NULL) incrementally as clauses/tokens generate.
+int whisper_tinylm_encode_spoken_stream(
+    const whisper_tinylm_t *model,
+    int persona_token,
+    const uint8_t *siv_packet,
+    size_t packet_len,
+    uint16_t raw_payload_len,
+    const uint8_t *tail_seed16,
+    uint8_t *utf8_out,
+    size_t out_cap,
+    whisper_tinylm_stream_cb on_delta,
+    void *user_data
 );
 
 /// Extracts the exact framed SIV packet (`4 + payload_len` bytes) from spoken UTF-8 text

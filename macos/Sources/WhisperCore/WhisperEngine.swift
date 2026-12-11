@@ -35,8 +35,17 @@ public final class WhisperEngine: @unchecked Sendable {
         crypto.prewarmPassphrases(passes)
     }
 
-    public func encrypt(_ plaintext: String, using profile: PassphraseProfile) throws -> String {
-        try encrypt(plaintext, passphrase: profile.passphrase, style: profile.encodingStyle)
+    public func encrypt(
+        _ plaintext: String,
+        using profile: PassphraseProfile,
+        onStreamDelta: ((String) -> Void)? = nil
+    ) throws -> String {
+        try encrypt(
+            plaintext,
+            passphrase: profile.passphrase,
+            style: profile.encodingStyle,
+            onStreamDelta: onStreamDelta
+        )
     }
 
     /// Encrypts `plaintext` while keeping any WeChat `@Nickname` mentions untouched in place.
@@ -48,14 +57,16 @@ public final class WhisperEngine: @unchecked Sendable {
         try encrypt(
             plaintext,
             passphrase: passphrase,
-            style: hideDotPrefix ? .hanziStealth : .hanziDot
+            style: hideDotPrefix ? .hanziStealth : .hanziDot,
+            onStreamDelta: nil
         )
     }
 
     public func encrypt(
         _ plaintext: String,
         passphrase: String = SaltedCrypto.defaultPassphrase,
-        style: EncodingStyle
+        style: EncodingStyle,
+        onStreamDelta: ((String) -> Void)? = nil
     ) throws -> String {
         let trimmed = plaintext.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -70,24 +81,33 @@ public final class WhisperEngine: @unchecked Sendable {
             switch seg {
             case .mention(let m):
                 out += m
+                if !m.isEmpty { onStreamDelta?(m) }
             case .newline(let nl):
                 out += nl
+                if !nl.isEmpty { onStreamDelta?(nl) }
             case .text(let raw):
                 let (leadWS, core, trailWS) = Self.splitOuterWhitespace(raw)
                 if core.isEmpty {
                     out += raw
+                    if !raw.isEmpty { onStreamDelta?(raw) }
                 } else if style.isSpokenStyle {
+                    if !leadWS.isEmpty { onStreamDelta?(leadWS) }
                     let spoken = try SpokenStegoCodec.encryptSpoken(
                         plaintext: core,
                         passphrase: passphrase,
                         style: style,
-                        crypto: crypto
+                        crypto: crypto,
+                        onDelta: onStreamDelta
                     )
+                    if !trailWS.isEmpty { onStreamDelta?(trailWS) }
                     out += leadWS + spoken + trailWS
                     encryptedChunkCount += 1
                 } else {
                     let stream = try crypto.encryptToBitStream(plaintext: core, passphrase: passphrase)
-                    out += leadWS + DisguiseCodec.encode(stream: stream, style: style) + trailWS
+                    let encoded = DisguiseCodec.encode(stream: stream, style: style)
+                    let piece = leadWS + encoded + trailWS
+                    out += piece
+                    if !piece.isEmpty { onStreamDelta?(piece) }
                     encryptedChunkCount += 1
                 }
             }
@@ -124,11 +144,11 @@ public final class WhisperEngine: @unchecked Sendable {
                     case .explicitInvalid:
                         throw WhisperCryptoError.truncatedData
                     case .notCiphertext:
-                        let cands = SpokenStegoCodec.extractCandidatePackets(core)
-                        for cand in cands {
-                            _ = try SpokenStegoCodec.decryptPacket(cand, passphrase: passphrase, crypto: crypto)
+                        let singleProfile = PassphraseProfile(name: "Decrypt", passphrase: passphrase, encodingStyle: .spokenLife)
+                        if SpokenStegoCodec.tryDecryptSpokenMultiCore(core, orderedProfiles: [singleProfile], crypto: crypto) != nil {
+                            break
                         }
-                        break
+                        throw WhisperCryptoError.authenticationFailed
                     }
                 }
             }
@@ -154,25 +174,27 @@ public final class WhisperEngine: @unchecked Sendable {
     public func smartTransform(
         _ selectedText: String,
         passphrase: String = SaltedCrypto.defaultPassphrase,
-        style: EncodingStyle
+        style: EncodingStyle,
+        onStreamText: ((String) -> Void)? = nil
     ) -> SmartTransformResult {
         smartAnalyzeAndTransform(
             selectedText,
             passphrase: passphrase,
             style: style,
-            allowEncryptPlaintext: true
+            allowEncryptPlaintext: true,
+            onStreamText: onStreamText
         )
     }
 
-    /// Multi-profile smart analyzer:
+    /// Multi-profile smart analyzer with optional progressive streaming callback `onPartialDecrypted`:
     /// - Automatically attempts decryption across all `profiles` (starting with `preferredProfileID` if provided).
-    /// - Accepts both `·`-prefixed and stealth no-`·` Hanzi ciphertexts seamlessly.
-    /// - Returns `.decrypted(MatchedDecryption)` with the exact matched profile on success.
-    /// - Returns `.needsEncryption(selectedText)` when the input is ordinary plaintext.
+    /// - Uses Single-Persona Early-Stop & Multi-Core Parallel chunk decoding on spoken messages.
+    /// - Invokes `onPartialDecrypted(partialPlaintextSoFar, matchedProfile)` incrementally as chunks/tokens decode.
     public func analyzeForMultiProfile(
         _ selectedText: String,
         profiles: [PassphraseProfile],
-        preferredProfileID: UUID? = nil
+        preferredProfileID: UUID? = nil,
+        onPartialDecrypted: ((String, PassphraseProfile) -> Void)? = nil
     ) -> MultiProfileAnalysis {
         let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -231,6 +253,9 @@ public final class WhisperEngine: @unchecked Sendable {
                         firstMatchedProfile = firstMatchedProfile ?? profile
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
+                        if let cb = onPartialDecrypted {
+                            cb(Self.assembleDecryptedDisplay(tokens: evaluated), firstMatchedProfile ?? profile)
+                        }
                     } else {
                         return .error("所有已保存的口令均不匹配，或末尾有漏选字")
                     }
@@ -252,7 +277,16 @@ public final class WhisperEngine: @unchecked Sendable {
                         firstMatchedProfile = firstMatchedProfile ?? profile
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
-                    } else if let spokenHit = tryDecryptSpokenMulti(core, orderedProfiles: orderedProfiles) {
+                        if let cb = onPartialDecrypted {
+                            cb(Self.assembleDecryptedDisplay(tokens: evaluated), firstMatchedProfile ?? profile)
+                        }
+                    } else if let spokenHit = tryDecryptSpokenMulti(
+                        core,
+                        orderedProfiles: orderedProfiles,
+                        priorTokens: evaluated,
+                        leadWS: leadWS,
+                        onPartialDecrypted: onPartialDecrypted
+                    ) {
                         firstMatchedProfile = firstMatchedProfile ?? spokenHit.profile
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: spokenHit.plaintext, trailWS: trailWS))
@@ -262,7 +296,13 @@ public final class WhisperEngine: @unchecked Sendable {
                     }
 
                 case .notCiphertext:
-                    if let spokenHit = tryDecryptSpokenMulti(core, orderedProfiles: orderedProfiles) {
+                    if let spokenHit = tryDecryptSpokenMulti(
+                        core,
+                        orderedProfiles: orderedProfiles,
+                        priorTokens: evaluated,
+                        leadWS: leadWS,
+                        onPartialDecrypted: onPartialDecrypted
+                    ) {
                         firstMatchedProfile = firstMatchedProfile ?? spokenHit.profile
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: spokenHit.plaintext, trailWS: trailWS))
@@ -306,7 +346,8 @@ public final class WhisperEngine: @unchecked Sendable {
         _ selectedText: String,
         passphrase: String,
         style: EncodingStyle,
-        allowEncryptPlaintext: Bool
+        allowEncryptPlaintext: Bool,
+        onStreamText: ((String) -> Void)? = nil
     ) -> SmartTransformResult {
         let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -354,7 +395,17 @@ public final class WhisperEngine: @unchecked Sendable {
                     if let plain = try? crypto.decryptFromBitStream(stream, passphrase: passphrase) {
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
-                    } else if let plain = tryDecryptSpokenSingle(core, passphrase: passphrase, preferredStyle: style) {
+                        if let cb = onStreamText {
+                            cb(Self.assembleDecryptedDisplay(tokens: evaluated))
+                        }
+                    } else if let plain = tryDecryptSpokenSingle(
+                        core,
+                        passphrase: passphrase,
+                        preferredStyle: style,
+                        priorTokens: evaluated,
+                        leadWS: leadWS,
+                        onStreamText: onStreamText
+                    ) {
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
                     } else {
@@ -363,7 +414,14 @@ public final class WhisperEngine: @unchecked Sendable {
                     }
 
                 case .notCiphertext:
-                    if let plain = tryDecryptSpokenSingle(core, passphrase: passphrase, preferredStyle: style) {
+                    if let plain = tryDecryptSpokenSingle(
+                        core,
+                        passphrase: passphrase,
+                        preferredStyle: style,
+                        priorTokens: evaluated,
+                        leadWS: leadWS,
+                        onStreamText: onStreamText
+                    ) {
                         decryptedCount += 1
                         evaluated.append(.decrypted(leadWS: leadWS, plaintext: plain, trailWS: trailWS))
                     } else {
@@ -396,22 +454,34 @@ public final class WhisperEngine: @unchecked Sendable {
                 switch tok {
                 case .mention(let m):
                     out += m
+                    if let cb = onStreamText { cb(out) }
                 case .newline(let nl):
                     out += nl
+                    if let cb = onStreamText { cb(out) }
                 case .whitespace(let ws):
                     out += ws
+                    if let cb = onStreamText { cb(out) }
                 case .plaintext(let leadWS, let core, let trailWS):
                     if style.isSpokenStyle {
+                        out += leadWS
+                        if !leadWS.isEmpty, let cb = onStreamText { cb(out) }
+                        var runningBase = out
                         let spoken = try SpokenStegoCodec.encryptSpoken(
                             plaintext: core,
                             passphrase: passphrase,
                             style: style,
-                            crypto: crypto
+                            crypto: crypto,
+                            onDelta: onStreamText != nil ? { delta in
+                                runningBase += delta
+                                onStreamText?(runningBase)
+                            } : nil
                         )
-                        out += leadWS + spoken + trailWS
+                        out += spoken + trailWS
+                        if !trailWS.isEmpty, let cb = onStreamText { cb(out) }
                     } else {
                         let stream = try crypto.encryptToBitStream(plaintext: core, passphrase: passphrase)
                         out += leadWS + DisguiseCodec.encode(stream: stream, style: style) + trailWS
+                        if let cb = onStreamText { cb(out) }
                     }
                 case .decrypted:
                     break
@@ -465,33 +535,55 @@ public final class WhisperEngine: @unchecked Sendable {
 
     private func tryDecryptSpokenMulti(
         _ core: String,
-        orderedProfiles: [PassphraseProfile]
+        orderedProfiles: [PassphraseProfile],
+        priorTokens: [EvaluatedToken],
+        leadWS: String,
+        onPartialDecrypted: ((String, PassphraseProfile) -> Void)?
     ) -> MatchedDecryption? {
-        let prefPersona = orderedProfiles.first?.encodingStyle.personaTokenId ?? 0
-        let candidates = SpokenStegoCodec.extractCandidatePackets(core, preferredPersona: prefPersona)
-        guard !candidates.isEmpty else { return nil }
-        for cand in candidates {
-            for profile in orderedProfiles {
-                if let plain = try? SpokenStegoCodec.decryptPacket(cand, passphrase: profile.passphrase, crypto: crypto) {
-                    return MatchedDecryption(plaintext: plain, profile: profile)
-                }
+        var accumSeg = ""
+        let streamCb: ((String, PassphraseProfile) -> Void)? = onPartialDecrypted.map { cb in
+            { delta, prof in
+                accumSeg += delta
+                var tempTokens = priorTokens
+                tempTokens.append(.decrypted(leadWS: leadWS, plaintext: accumSeg, trailWS: ""))
+                cb(Self.assembleDecryptedDisplay(tokens: tempTokens), prof)
             }
         }
-        return nil
+        guard let hit = SpokenStegoCodec.tryDecryptSpokenMultiCore(
+            core,
+            orderedProfiles: orderedProfiles,
+            crypto: crypto,
+            onDelta: streamCb
+        ) else {
+            return nil
+        }
+        return MatchedDecryption(plaintext: hit.plaintext, profile: hit.profile)
     }
 
     private func tryDecryptSpokenSingle(
         _ core: String,
         passphrase: String,
-        preferredStyle: EncodingStyle
+        preferredStyle: EncodingStyle,
+        priorTokens: [EvaluatedToken],
+        leadWS: String,
+        onStreamText: ((String) -> Void)?
     ) -> String? {
-        let candidates = SpokenStegoCodec.extractCandidatePackets(core, preferredPersona: preferredStyle.personaTokenId)
-        for cand in candidates {
-            if let plain = try? SpokenStegoCodec.decryptPacket(cand, passphrase: passphrase, crypto: crypto) {
-                return plain
+        let tempProfile = PassphraseProfile(name: "Single", passphrase: passphrase, encodingStyle: preferredStyle)
+        var accumSeg = ""
+        let streamCb: ((String, PassphraseProfile) -> Void)? = onStreamText.map { cb in
+            { delta, _ in
+                accumSeg += delta
+                var tempTokens = priorTokens
+                tempTokens.append(.decrypted(leadWS: leadWS, plaintext: accumSeg, trailWS: ""))
+                cb(Self.assembleDecryptedDisplay(tokens: tempTokens))
             }
         }
-        return nil
+        return SpokenStegoCodec.tryDecryptSpokenMultiCore(
+            core,
+            orderedProfiles: [tempProfile],
+            crypto: crypto,
+            onDelta: streamCb
+        )?.plaintext
     }
 
     private static func splitOuterWhitespace(_ s: String) -> (lead: String, core: String, trail: String) {

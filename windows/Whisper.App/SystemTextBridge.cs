@@ -99,6 +99,149 @@ public static class SystemTextBridge
         }
     }
 
+    /// <summary>
+    /// Smooth 60fps in-place Unicode keystroke streaming session (<c>KEYEVENTF_UNICODE</c> / <c>VK_PACKET</c>),
+    /// bypassing Chinese Pinyin IME composition and leaving the system clipboard untouched during replacement.
+    /// </summary>
+    public sealed class StreamingReplacementSession
+    {
+        private readonly object _lock = new();
+        private readonly IntPtr _targetHwnd;
+        private readonly string? _savedClipboardText;
+        private readonly uint _hotKeyModifiers;
+        private readonly uint _hotKeyVk;
+        private readonly StringBuilder _pending = new();
+        private readonly TaskCompletionSource<bool> _doneTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private bool _hasAnyEnqueued;
+        private bool _producerFinished;
+        private bool _workerRunning;
+        private bool _preparedWindowAndMods;
+
+        internal StreamingReplacementSession(
+            IntPtr targetHwnd,
+            string? savedClipboardText,
+            uint hotKeyModifiers,
+            uint hotKeyVk)
+        {
+            _targetHwnd = targetHwnd;
+            _savedClipboardText = savedClipboardText;
+            _hotKeyModifiers = hotKeyModifiers;
+            _hotKeyVk = hotKeyVk;
+        }
+
+        public void AppendDelta(string delta)
+        {
+            if (string.IsNullOrEmpty(delta)) return;
+            bool startWorker = false;
+            lock (_lock)
+            {
+                _hasAnyEnqueued = true;
+                _pending.Append(delta);
+                if (!_workerRunning)
+                {
+                    _workerRunning = true;
+                    startWorker = true;
+                }
+            }
+            if (startWorker)
+            {
+                _ = Task.Run(DrainLoop);
+            }
+        }
+
+        public async Task CompleteAsync(string finalText)
+        {
+            bool startWorker = false;
+            lock (_lock)
+            {
+                if (!_hasAnyEnqueued && !string.IsNullOrEmpty(finalText))
+                {
+                    _hasAnyEnqueued = true;
+                    _pending.Append(finalText);
+                }
+                _producerFinished = true;
+                if (!_workerRunning)
+                {
+                    _workerRunning = true;
+                    startWorker = true;
+                }
+            }
+            if (startWorker)
+            {
+                _ = Task.Run(DrainLoop);
+            }
+            await _doneTcs.Task.ConfigureAwait(true);
+            RestoreClipboardText(_savedClipboardText);
+        }
+
+        private void DrainLoop()
+        {
+            try
+            {
+                while (true)
+                {
+                    bool needPrep = false;
+                    lock (_lock)
+                    {
+                        if (!_preparedWindowAndMods)
+                        {
+                            _preparedWindowAndMods = true;
+                            needPrep = true;
+                        }
+                    }
+
+                    if (needPrep)
+                    {
+                        if (_targetHwnd != IntPtr.Zero && Win32Interop.GetForegroundWindow() != _targetHwnd)
+                        {
+                            Win32Interop.SetForegroundWindow(_targetHwnd);
+                            Thread.Sleep(20);
+                        }
+                        WaitForPhysicalModifiersRelease(_hotKeyModifiers, _hotKeyVk, maxWaitMs: 220);
+                    }
+
+                    string slice;
+                    lock (_lock)
+                    {
+                        if (_pending.Length == 0)
+                        {
+                            _workerRunning = false;
+                            if (_producerFinished)
+                            {
+                                _doneTcs.TrySetResult(true);
+                            }
+                            return;
+                        }
+
+                        int rem = _pending.Length;
+                        int step = Math.Clamp((rem + 5) / 6, 4, 16);
+                        if (step < rem && char.IsHighSurrogate(_pending[step - 1]))
+                        {
+                            step++;
+                        }
+                        slice = _pending.ToString(0, step);
+                        _pending.Remove(0, step);
+                    }
+
+                    SendUnicodeSlice(slice.AsSpan());
+                    Thread.Sleep(15);
+                }
+            }
+            catch (Exception ex)
+            {
+                _doneTcs.TrySetException(ex);
+            }
+        }
+    }
+
+    public static StreamingReplacementSession BeginStreamingReplacement(
+        IntPtr targetHwnd,
+        string? savedClipboardText,
+        uint hotKeyModifiers,
+        uint hotKeyVk) =>
+        new(targetHwnd, savedClipboardText, hotKeyModifiers, hotKeyVk);
+
     public static void RestoreClipboardText(string? savedText)
     {
         if (savedText is null)
@@ -252,6 +395,48 @@ public static class SystemTextBridge
         Win32Interop.SendInput((uint)down.Length, down, size);
         Thread.Sleep(15);
         Win32Interop.SendInput((uint)up.Length, up, size);
+    }
+
+    private static void SendUnicodeSlice(ReadOnlySpan<char> slice)
+    {
+        if (slice.IsEmpty) return;
+        var inputs = new Win32Interop.INPUT[slice.Length * 2];
+        for (int i = 0; i < slice.Length; i++)
+        {
+            ushort codeUnit = slice[i];
+            inputs[2 * i] = new Win32Interop.INPUT
+            {
+                type = Win32Interop.INPUT_KEYBOARD,
+                U = new Win32Interop.InputUnion
+                {
+                    ki = new Win32Interop.KEYBDINPUT
+                    {
+                        wVk = 0,
+                        wScan = codeUnit,
+                        dwFlags = Win32Interop.KEYEVENTF_UNICODE,
+                        time = 0,
+                        dwExtraInfo = UIntPtr.Zero
+                    }
+                }
+            };
+            inputs[2 * i + 1] = new Win32Interop.INPUT
+            {
+                type = Win32Interop.INPUT_KEYBOARD,
+                U = new Win32Interop.InputUnion
+                {
+                    ki = new Win32Interop.KEYBDINPUT
+                    {
+                        wVk = 0,
+                        wScan = codeUnit,
+                        dwFlags = Win32Interop.KEYEVENTF_UNICODE | Win32Interop.KEYEVENTF_KEYUP,
+                        time = 0,
+                        dwExtraInfo = UIntPtr.Zero
+                    }
+                }
+            };
+        }
+        int size = Marshal.SizeOf<Win32Interop.INPUT>();
+        Win32Interop.SendInput((uint)inputs.Length, inputs, size);
     }
 
     private static Win32Interop.INPUT MakeKeyInput(ushort vk, bool keyUp)
