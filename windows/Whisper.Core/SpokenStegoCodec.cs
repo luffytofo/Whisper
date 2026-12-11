@@ -6,7 +6,7 @@ using System.Text;
 namespace Whisper.Core;
 
 /// <summary>
-/// Whisper v2.1 Lightweight High-Density POS-Aligned Spoken Steganography (<c>WSP2</c>).
+/// Whisper v2.2 Lightweight High-Density Semantic-Aligned Spoken Steganography (<c>WSP3</c>).
 /// Bit-for-bit compatible with macOS <c>SpokenStegoCodec.swift</c>.
 /// </summary>
 public static class SpokenStegoCodec
@@ -57,21 +57,21 @@ public static class SpokenStegoCodec
         public readonly Dictionary<int, int> T3Map;
 
         public readonly string[] Slot0;
-        public readonly string[] Slot3;
         public readonly string[][] Verbs;
         public readonly string[][] Nouns;
+        public readonly string[][] Evals;
 
         public readonly Dictionary<string, int> Slot0Map;
-        public readonly Dictionary<string, int> Slot3Map;
         public readonly Dictionary<string, int>[] VerbMaps;
+        public readonly Dictionary<string, int>[] EvalMaps;
         public readonly Dictionary<string, (int Bucket, int Index)> NounGlobalMap;
 
         private LexiconAsset(
             string[] t0, string[] t1, Rune[] top64, Rune[] t2, Rune[] t3,
-            string[] slot0, string[] slot3, string[][] verbs, string[][] nouns)
+            string[] slot0, string[][] verbs, string[][] nouns, string[][] evals)
         {
             T0 = t0; T1 = t1; Top64 = top64; T2 = t2; T3 = t3;
-            Slot0 = slot0; Slot3 = slot3; Verbs = verbs; Nouns = nouns;
+            Slot0 = slot0; Verbs = verbs; Nouns = nouns; Evals = evals;
 
             T0Map = new Dictionary<string, int>(t0.Length, StringComparer.Ordinal);
             for (int i = 0; i < t0.Length; i++) T0Map[t0[i]] = i;
@@ -84,26 +84,28 @@ public static class SpokenStegoCodec
             T3Map = new Dictionary<int, int>(4096);
             for (int i = 0; i < t3.Length; i++) T3Map[t3[i].Value] = i;
 
-            Slot0Map = new Dictionary<string, int>(1024, StringComparer.Ordinal);
+            Slot0Map = new Dictionary<string, int>(256, StringComparer.Ordinal);
             for (int i = 0; i < slot0.Length; i++) Slot0Map[slot0[i]] = i;
-            Slot3Map = new Dictionary<string, int>(1024, StringComparer.Ordinal);
-            for (int i = 0; i < slot3.Length; i++) Slot3Map[slot3[i]] = i;
 
-            VerbMaps = new Dictionary<string, int>[4];
-            NounGlobalMap = new Dictionary<string, (int, int)>(4096, StringComparer.Ordinal);
-            for (int b = 0; b < 4; b++)
+            VerbMaps = new Dictionary<string, int>[8];
+            EvalMaps = new Dictionary<string, int>[8];
+            NounGlobalMap = new Dictionary<string, (int, int)>(1024, StringComparer.Ordinal);
+            for (int b = 0; b < 8; b++)
             {
-                var vm = new Dictionary<string, int>(512, StringComparer.Ordinal);
+                var vm = new Dictionary<string, int>(128, StringComparer.Ordinal);
                 for (int i = 0; i < verbs[b].Length; i++) vm[verbs[b][i]] = i;
                 VerbMaps[b] = vm;
+                var em = new Dictionary<string, int>(128, StringComparer.Ordinal);
+                for (int i = 0; i < evals[b].Length; i++) em[evals[b][i]] = i;
+                EvalMaps[b] = em;
                 for (int i = 0; i < nouns[b].Length; i++) NounGlobalMap[nouns[b][i]] = (b, i);
             }
         }
 
         public static LexiconAsset? Load(byte[] bytes)
         {
-            if (bytes.Length < 32) return null;
-            if (bytes[0] != 0x57 || bytes[1] != 0x53 || bytes[2] != 0x50 || bytes[3] != 0x32) return null;
+            if (bytes.Length < 28) return null;
+            if (bytes[0] != 0x57 || bytes[1] != 0x53 || bytes[2] != 0x50 || bytes[3] != 0x33) return null;
 
             int off = 4;
             int ReadU32()
@@ -119,9 +121,8 @@ public static class SpokenStegoCodec
             int top64Count = ReadU32();
             int t2Count = ReadU32();
             int slot0Count = ReadU32();
-            int slot3Count = ReadU32();
-            if (version != 2 || t0Count != 128 || t1Count != 2048 || top64Count != 64 ||
-                t2Count != 512 || slot0Count != 1024 || slot3Count != 1024)
+            if (version != 3 || t0Count != 128 || t1Count != 2048 || top64Count != 64 ||
+                t2Count != 512 || slot0Count != 256)
             {
                 return null;
             }
@@ -145,21 +146,23 @@ public static class SpokenStegoCodec
             string[]? top64Strs = ReadStrList(top64Count);
             string[]? t2Strs = ReadStrList(t2Count);
             string[]? slot0 = ReadStrList(slot0Count);
-            string[]? slot3 = ReadStrList(slot3Count);
-            if (t0 is null || t1 is null || top64Strs is null || t2Strs is null || slot0 is null || slot3 is null)
+            if (t0 is null || t1 is null || top64Strs is null || t2Strs is null || slot0 is null)
             {
                 return null;
             }
 
-            var verbs = new string[4][];
-            var nouns = new string[4][];
-            for (int b = 0; b < 4; b++)
+            var verbs = new string[8][];
+            var nouns = new string[8][];
+            var evals = new string[8][];
+            for (int b = 0; b < 8; b++)
             {
-                string[]? vb = ReadStrList(512);
-                string[]? nb = ReadStrList(1024);
-                if (vb is null || nb is null) return null;
+                string[]? vb = ReadStrList(128);
+                string[]? nb = ReadStrList(128);
+                string[]? eb = ReadStrList(128);
+                if (vb is null || nb is null || eb is null) return null;
                 verbs[b] = vb;
                 nouns[b] = nb;
+                evals[b] = eb;
             }
 
             var top64 = new Rune[64];
@@ -169,7 +172,7 @@ public static class SpokenStegoCodec
             Rune[] t3 = HanziCodec.Vocabulary;
             if (t3.Length != 4096) return null;
 
-            return new LexiconAsset(t0, t1, top64, t2, t3, slot0, slot3, verbs, nouns);
+            return new LexiconAsset(t0, t1, top64, t2, t3, slot0, verbs, nouns, evals);
         }
     }
 
@@ -516,16 +519,23 @@ public static class SpokenStegoCodec
         }
     }
 
-    private static int PersonaSlotMask(int persona) => persona switch
+    private static int PersonaSlot0Mask(int persona) => persona switch
     {
-        PersonaTech => 0x155,
-        PersonaBro => 0x2AA,
-        _ => 0x000
+        PersonaTech => 0x55,
+        PersonaBro => 0xAA,
+        _ => 0x00
+    };
+
+    private static int PersonaEvalMask(int persona) => persona switch
+    {
+        PersonaTech => 0x2A,
+        PersonaBro => 0x55,
+        _ => 0x00
     };
 
     private static int PersonaBucketXor(int persona) => persona switch
     {
-        PersonaTech => 2,
+        PersonaTech => 5,
         PersonaBro => 3,
         _ => 0
     };
@@ -611,9 +621,10 @@ public static class SpokenStegoCodec
             return v;
         }
 
-        int sMask = PersonaSlotMask(persona);
+        int sMask = PersonaSlot0Mask(persona);
+        int eMask = PersonaEvalMask(persona);
         int bXor = PersonaBucketXor(persona);
-        var result = new StringBuilder((bits.Length / 4) + 16);
+        var result = new StringBuilder((bits.Length / 3) + 16);
         int clauseCount = 0;
 
         while (pos < bits.Length)
@@ -625,8 +636,8 @@ public static class SpokenStegoCodec
                 delta.Append(sepBit == 0 ? '，' : ' ');
                 if (pos >= bits.Length)
                 {
-                    int i3 = Take(10) ^ sMask;
-                    delta.Append(asset.Slot3[i3]);
+                    int ie = Take(7) ^ eMask;
+                    delta.Append(asset.Evals[0][ie]);
                     string ds = delta.ToString();
                     result.Append(ds);
                     onDelta?.Invoke(ds);
@@ -635,32 +646,32 @@ public static class SpokenStegoCodec
             }
 
             int rem = bits.Length - pos;
-            if (rem <= 10)
+            if (rem <= 7)
             {
-                delta.Append(asset.Slot3[Take(10) ^ sMask]);
+                delta.Append(asset.Evals[0][Take(7) ^ eMask]);
             }
-            else if (rem <= 20)
+            else if (rem <= 15)
             {
-                int i0 = Take(10) ^ sMask;
-                int i3 = Take(10) ^ sMask;
-                delta.Append(asset.Slot0[i0]).Append(asset.Slot3[i3]);
+                int i0 = Take(8) ^ sMask;
+                int ie = Take(7) ^ eMask;
+                delta.Append(asset.Slot0[i0]).Append(asset.Evals[0][ie]);
             }
-            else if (rem <= 31)
+            else if (rem <= 25)
             {
-                int i0 = Take(10) ^ sMask;
-                int bIdx = Take(2) ^ bXor;
-                int iv = Take(9);
-                int inoun = Take(10);
+                int i0 = Take(8) ^ sMask;
+                int bIdx = Take(3) ^ bXor;
+                int iv = Take(7);
+                int inoun = Take(7);
                 delta.Append(asset.Slot0[i0]).Append(asset.Verbs[bIdx][iv]).Append(asset.Nouns[bIdx][inoun]);
             }
             else
             {
-                int i0 = Take(10) ^ sMask;
-                int bIdx = Take(2) ^ bXor;
-                int iv = Take(9);
-                int inoun = Take(10);
-                int i3 = Take(10) ^ sMask;
-                delta.Append(asset.Slot0[i0]).Append(asset.Verbs[bIdx][iv]).Append(asset.Nouns[bIdx][inoun]).Append(asset.Slot3[i3]);
+                int i0 = Take(8) ^ sMask;
+                int bIdx = Take(3) ^ bXor;
+                int iv = Take(7);
+                int inoun = Take(7);
+                int ie = Take(7) ^ eMask;
+                delta.Append(asset.Slot0[i0]).Append(asset.Verbs[bIdx][iv]).Append(asset.Nouns[bIdx][inoun]).Append(asset.Evals[bIdx][ie]);
             }
 
             string deltaStr = delta.ToString();
@@ -706,9 +717,10 @@ public static class SpokenStegoCodec
         if (cur.Length == 0) return null;
         parts.Add(cur.ToString());
 
-        int sMask = PersonaSlotMask(persona);
+        int sMask = PersonaSlot0Mask(persona);
+        int eMask = PersonaEvalMask(persona);
         int bXor = PersonaBucketXor(persona);
-        var bits = new List<byte>(spokenText.Length * 5 + 16);
+        var bits = new List<byte>(spokenText.Length * 4 + 16);
 
         for (int idx = 0; idx < parts.Count; idx++)
         {
@@ -717,37 +729,37 @@ public static class SpokenStegoCodec
             int len = part.Length;
             if (len == 2)
             {
-                if (!asset.Slot3Map.TryGetValue(part, out int raw3)) return null;
-                AppendBits(bits, (ulong)(raw3 ^ sMask), 10);
+                if (!asset.EvalMaps[0].TryGetValue(part, out int rawE)) return null;
+                AppendBits(bits, (ulong)(rawE ^ eMask), 7);
             }
             else if (len == 4)
             {
                 if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
-                    !asset.Slot3Map.TryGetValue(part[2..4], out int raw3)) return null;
-                AppendBits(bits, (ulong)(raw0 ^ sMask), 10);
-                AppendBits(bits, (ulong)(raw3 ^ sMask), 10);
+                    !asset.EvalMaps[0].TryGetValue(part[2..4], out int rawE)) return null;
+                AppendBits(bits, (ulong)(raw0 ^ sMask), 8);
+                AppendBits(bits, (ulong)(rawE ^ eMask), 7);
             }
             else if (len == 6)
             {
                 if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
                     !asset.NounGlobalMap.TryGetValue(part[4..6], out var nh) ||
                     !asset.VerbMaps[nh.Bucket].TryGetValue(part[2..4], out int iv)) return null;
-                AppendBits(bits, (ulong)(raw0 ^ sMask), 10);
-                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 2);
-                AppendBits(bits, (ulong)iv, 9);
-                AppendBits(bits, (ulong)nh.Index, 10);
+                AppendBits(bits, (ulong)(raw0 ^ sMask), 8);
+                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 3);
+                AppendBits(bits, (ulong)iv, 7);
+                AppendBits(bits, (ulong)nh.Index, 7);
             }
             else if (len == 8)
             {
                 if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
                     !asset.NounGlobalMap.TryGetValue(part[4..6], out var nh) ||
                     !asset.VerbMaps[nh.Bucket].TryGetValue(part[2..4], out int iv) ||
-                    !asset.Slot3Map.TryGetValue(part[6..8], out int raw3)) return null;
-                AppendBits(bits, (ulong)(raw0 ^ sMask), 10);
-                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 2);
-                AppendBits(bits, (ulong)iv, 9);
-                AppendBits(bits, (ulong)nh.Index, 10);
-                AppendBits(bits, (ulong)(raw3 ^ sMask), 10);
+                    !asset.EvalMaps[nh.Bucket].TryGetValue(part[6..8], out int rawE)) return null;
+                AppendBits(bits, (ulong)(raw0 ^ sMask), 8);
+                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 3);
+                AppendBits(bits, (ulong)iv, 7);
+                AppendBits(bits, (ulong)nh.Index, 7);
+                AppendBits(bits, (ulong)(rawE ^ eMask), 7);
             }
             else
             {

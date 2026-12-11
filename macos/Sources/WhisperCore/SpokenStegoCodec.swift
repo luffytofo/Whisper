@@ -1,16 +1,16 @@
 import Foundation
 import CryptoKit
 
-/// Whisper v2.1 Lightweight High-Density POS-Aligned Spoken Steganography (`WSP2`):
-/// 1. Optimal DP lossless compressor over frozen `whisper_spoken_v2.bin` (~75 KB) + `HanziCodec` 4096-Hanzi table:
+/// Whisper v2.2 Lightweight High-Density Semantic-Aligned Spoken Steganography (`WSP3`):
+/// 1. Optimal DP lossless compressor over frozen `whisper_spoken_v2.bin` (~42 KB) + `HanziCodec` 4096-Hanzi table:
 ///    TOP64 functional chars (8b), T0 top-128 phrases (9b), T1 2,048 common Chinese words (13b),
 ///    T2 512 common chars (12b), T3 4,096 Hanzi (16b), BCD digit runs (~3.4b/digit), Alnum64 runs (6b/char),
 ///    universal raw UTF-8 fallback, and 7-bit self-delimiting `<EOS>`.
 /// 2. Compact 20-bit Misuse-Resistant `ChaCha20-SIV` (`14-bit HMAC-SHA256 SIV` + `6-bit whitened salt`)
 ///    with full `64 MiB Argon2id` master-key security and RFC 8439 ChaCha20 keystream encryption.
-/// 3. 4-Bucket POS-aligned 2-char spoken word stream (`41 bits` per 8-char clause = `5.125 bits/char`,
+/// 3. 8-Sub-Bucket 100% real curated 2-char spoken word stream (`32 bits` per 8-char clause = `4.00 bits/char`,
 ///    strictly 100% visible standard Chinese characters & commas/spaces, zero invisible characters,
-///    achieving ~1.1x–1.3x expansion on medium/long texts and `< 1 ms` runtime).
+///    zero synthetic gibberish words, and `< 1 ms` runtime).
 public enum SpokenStegoCodec {
     public static let personaLife: Int32 = 4
     public static let personaTech: Int32 = 5
@@ -50,20 +50,20 @@ public enum SpokenStegoCodec {
         let t2Map: [Character: Int]
         let t3Map: [Character: Int]
 
-        let slot0: [String]
-        let slot3: [String]
-        let verbs: [[String]] // [4][512]
-        let nouns: [[String]] // [4][1024]
+        let slot0: [String] // [256]
+        let verbs: [[String]] // [8][128]
+        let nouns: [[String]] // [8][128]
+        let evals: [[String]] // [8][128]
 
         let slot0Map: [String: Int]
-        let slot3Map: [String: Int]
         let verbMaps: [[String: Int]]
+        let evalMaps: [[String: Int]]
         let nounGlobalMap: [String: (bucket: Int, index: Int)]
 
         init?(data: Data) {
-            guard data.count >= 32 else { return nil }
+            guard data.count >= 28 else { return nil }
             let bytes = Array(data)
-            guard bytes[0] == 0x57 && bytes[1] == 0x53 && bytes[2] == 0x50 && bytes[3] == 0x32 else {
+            guard bytes[0] == 0x57 && bytes[1] == 0x53 && bytes[2] == 0x50 && bytes[3] == 0x33 else {
                 return nil
             }
             var off = 4
@@ -76,13 +76,12 @@ public enum SpokenStegoCodec {
                 off += 4
                 return Int(v)
             }
-            guard let version = readU32(), version == 2,
+            guard let version = readU32(), version == 3,
                   let t0Count = readU32(), t0Count == 128,
                   let t1Count = readU32(), t1Count == 2048,
                   let top64Count = readU32(), top64Count == 64,
                   let t2Count = readU32(), t2Count == 512,
-                  let slot0Count = readU32(), slot0Count == 1024,
-                  let slot3Count = readU32(), slot3Count == 1024 else {
+                  let slot0Count = readU32(), slot0Count == 256 else {
                 return nil
             }
 
@@ -105,17 +104,20 @@ public enum SpokenStegoCodec {
                   let t1List = readStrList(t1Count),
                   let top64Strs = readStrList(top64Count),
                   let t2Strs = readStrList(t2Count),
-                  let slot0List = readStrList(slot0Count),
-                  let slot3List = readStrList(slot3Count) else {
+                  let slot0List = readStrList(slot0Count) else {
                 return nil
             }
 
             var vBuckets: [[String]] = []
             var nBuckets: [[String]] = []
-            for _ in 0..<4 {
-                guard let vb = readStrList(512), let nb = readStrList(1024) else { return nil }
+            var eBuckets: [[String]] = []
+            for _ in 0..<8 {
+                guard let vb = readStrList(128),
+                      let nb = readStrList(128),
+                      let eb = readStrList(128) else { return nil }
                 vBuckets.append(vb)
                 nBuckets.append(nb)
+                eBuckets.append(eb)
             }
 
             self.t0 = t0List
@@ -145,26 +147,28 @@ public enum SpokenStegoCodec {
             self.t3Map = m3
 
             self.slot0 = slot0List
-            self.slot3 = slot3List
             self.verbs = vBuckets
             self.nouns = nBuckets
+            self.evals = eBuckets
 
-            var ms0: [String: Int] = [:]; ms0.reserveCapacity(1024)
+            var ms0: [String: Int] = [:]; ms0.reserveCapacity(256)
             for (i, w) in slot0List.enumerated() { ms0[w] = i }
-            var ms3: [String: Int] = [:]; ms3.reserveCapacity(1024)
-            for (i, w) in slot3List.enumerated() { ms3[w] = i }
             var vms: [[String: Int]] = []
+            var ems: [[String: Int]] = []
             var ngm: [String: (bucket: Int, index: Int)] = [:]
-            ngm.reserveCapacity(4096)
-            for b in 0..<4 {
-                var vm: [String: Int] = [:]; vm.reserveCapacity(512)
+            ngm.reserveCapacity(1024)
+            for b in 0..<8 {
+                var vm: [String: Int] = [:]; vm.reserveCapacity(128)
                 for (i, w) in vBuckets[b].enumerated() { vm[w] = i }
                 vms.append(vm)
+                var em: [String: Int] = [:]; em.reserveCapacity(128)
+                for (i, w) in eBuckets[b].enumerated() { em[w] = i }
+                ems.append(em)
                 for (i, w) in nBuckets[b].enumerated() { ngm[w] = (b, i) }
             }
             self.slot0Map = ms0
-            self.slot3Map = ms3
             self.verbMaps = vms
+            self.evalMaps = ems
             self.nounGlobalMap = ngm
         }
     }
@@ -479,17 +483,25 @@ public enum SpokenStegoCodec {
 
     // MARK: - Persona Masks & Spoken Word-Stream Encoding / Decoding
 
-    private static func personaSlotMask(_ persona: Int32) -> Int {
+    private static func personaSlot0Mask(_ persona: Int32) -> Int {
         switch persona {
-        case personaTech: return 0x155
-        case personaBro:  return 0x2AA
-        default:          return 0x000
+        case personaTech: return 0x55
+        case personaBro:  return 0xAA
+        default:          return 0x00
+        }
+    }
+
+    private static func personaEvalMask(_ persona: Int32) -> Int {
+        switch persona {
+        case personaTech: return 0x2A
+        case personaBro:  return 0x55
+        default:          return 0x00
         }
     }
 
     private static func personaBucketXor(_ persona: Int32) -> Int {
         switch persona {
-        case personaTech: return 2
+        case personaTech: return 5
         case personaBro:  return 3
         default:          return 0
         }
@@ -589,10 +601,11 @@ public enum SpokenStegoCodec {
             return v
         }
 
-        let sMask = personaSlotMask(persona)
+        let sMask = personaSlot0Mask(persona)
+        let eMask = personaEvalMask(persona)
         let bXor = personaBucketXor(persona)
         var result = ""
-        result.reserveCapacity((bits.count / 4) + 16)
+        result.reserveCapacity((bits.count / 3) + 16)
         var clauseCount = 0
 
         while pos < bits.count {
@@ -601,8 +614,8 @@ public enum SpokenStegoCodec {
                 let sepBit = take(1)
                 delta.append(sepBit == 0 ? "，" : " ")
                 if pos >= bits.count {
-                    let i3 = take(10) ^ sMask
-                    delta.append(asset.slot3[i3])
+                    let ie = take(7) ^ eMask
+                    delta.append(asset.evals[0][ie])
                     result.append(delta)
                     onDelta?(delta)
                     break
@@ -610,32 +623,32 @@ public enum SpokenStegoCodec {
             }
 
             let rem = bits.count - pos
-            if rem <= 10 {
-                let i3 = take(10) ^ sMask
-                delta.append(asset.slot3[i3])
-            } else if rem <= 20 {
-                let i0 = take(10) ^ sMask
-                let i3 = take(10) ^ sMask
+            if rem <= 7 {
+                let ie = take(7) ^ eMask
+                delta.append(asset.evals[0][ie])
+            } else if rem <= 15 {
+                let i0 = take(8) ^ sMask
+                let ie = take(7) ^ eMask
                 delta.append(asset.slot0[i0])
-                delta.append(asset.slot3[i3])
-            } else if rem <= 31 {
-                let i0 = take(10) ^ sMask
-                let bIdx = take(2) ^ bXor
-                let iv = take(9)
-                let inoun = take(10)
+                delta.append(asset.evals[0][ie])
+            } else if rem <= 25 {
+                let i0 = take(8) ^ sMask
+                let bIdx = take(3) ^ bXor
+                let iv = take(7)
+                let inoun = take(7)
                 delta.append(asset.slot0[i0])
                 delta.append(asset.verbs[bIdx][iv])
                 delta.append(asset.nouns[bIdx][inoun])
             } else {
-                let i0 = take(10) ^ sMask
-                let bIdx = take(2) ^ bXor
-                let iv = take(9)
-                let inoun = take(10)
-                let i3 = take(10) ^ sMask
+                let i0 = take(8) ^ sMask
+                let bIdx = take(3) ^ bXor
+                let iv = take(7)
+                let inoun = take(7)
+                let ie = take(7) ^ eMask
                 delta.append(asset.slot0[i0])
                 delta.append(asset.verbs[bIdx][iv])
                 delta.append(asset.nouns[bIdx][inoun])
-                delta.append(asset.slot3[i3])
+                delta.append(asset.evals[bIdx][ie])
             }
             result.append(delta)
             onDelta?(delta)
@@ -678,10 +691,11 @@ public enum SpokenStegoCodec {
         if cur.isEmpty { return nil }
         parts.append(String(cur))
 
-        let sMask = personaSlotMask(persona)
+        let sMask = personaSlot0Mask(persona)
+        let eMask = personaEvalMask(persona)
         let bXor = personaBucketXor(persona)
         var bw = BitBuffer()
-        bw.bits.reserveCapacity(chars.count * 5 + 16)
+        bw.bits.reserveCapacity(chars.count * 4 + 16)
 
         for (idx, part) in parts.enumerated() {
             if idx > 0 {
@@ -690,14 +704,14 @@ public enum SpokenStegoCodec {
             let pChars = Array(part)
             let len = pChars.count
             if len == 2 {
-                guard let raw3 = asset.slot3Map[part] else { return nil }
-                bw.append(UInt64(raw3 ^ sMask), count: 10)
+                guard let rawE = asset.evalMaps[0][part] else { return nil }
+                bw.append(UInt64(rawE ^ eMask), count: 7)
             } else if len == 4 {
                 let w0 = String(pChars[0..<2])
-                let w3 = String(pChars[2..<4])
-                guard let raw0 = asset.slot0Map[w0], let raw3 = asset.slot3Map[w3] else { return nil }
-                bw.append(UInt64(raw0 ^ sMask), count: 10)
-                bw.append(UInt64(raw3 ^ sMask), count: 10)
+                let we = String(pChars[2..<4])
+                guard let raw0 = asset.slot0Map[w0], let rawE = asset.evalMaps[0][we] else { return nil }
+                bw.append(UInt64(raw0 ^ sMask), count: 8)
+                bw.append(UInt64(rawE ^ eMask), count: 7)
             } else if len == 6 {
                 let w0 = String(pChars[0..<2])
                 let w1 = String(pChars[2..<4])
@@ -707,10 +721,10 @@ public enum SpokenStegoCodec {
                       let iv = asset.verbMaps[nounHit.bucket][w1] else {
                     return nil
                 }
-                bw.append(UInt64(raw0 ^ sMask), count: 10)
-                bw.append(UInt64(nounHit.bucket ^ bXor), count: 2)
-                bw.append(UInt64(iv), count: 9)
-                bw.append(UInt64(nounHit.index), count: 10)
+                bw.append(UInt64(raw0 ^ sMask), count: 8)
+                bw.append(UInt64(nounHit.bucket ^ bXor), count: 3)
+                bw.append(UInt64(iv), count: 7)
+                bw.append(UInt64(nounHit.index), count: 7)
             } else if len == 8 {
                 let w0 = String(pChars[0..<2])
                 let w1 = String(pChars[2..<4])
@@ -719,14 +733,14 @@ public enum SpokenStegoCodec {
                 guard let raw0 = asset.slot0Map[w0],
                       let nounHit = asset.nounGlobalMap[w2],
                       let iv = asset.verbMaps[nounHit.bucket][w1],
-                      let raw3 = asset.slot3Map[w3] else {
+                      let rawE = asset.evalMaps[nounHit.bucket][w3] else {
                     return nil
                 }
-                bw.append(UInt64(raw0 ^ sMask), count: 10)
-                bw.append(UInt64(nounHit.bucket ^ bXor), count: 2)
-                bw.append(UInt64(iv), count: 9)
-                bw.append(UInt64(nounHit.index), count: 10)
-                bw.append(UInt64(raw3 ^ sMask), count: 10)
+                bw.append(UInt64(raw0 ^ sMask), count: 8)
+                bw.append(UInt64(nounHit.bucket ^ bXor), count: 3)
+                bw.append(UInt64(iv), count: 7)
+                bw.append(UInt64(nounHit.index), count: 7)
+                bw.append(UInt64(rawE ^ eMask), count: 7)
             } else {
                 return nil
             }
