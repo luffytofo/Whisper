@@ -555,12 +555,12 @@ public static class SpokenStegoCodec
         Action<string>? onDelta = null)
     {
         if (string.IsNullOrEmpty(plaintext))
-            throw new WhisperCryptoException("明文不能为空");
+            throw new WhisperCryptoException(WhisperCryptoErrorCode.EmptyInput);
         if (tailSeed16.Length != 16)
-            throw new WhisperCryptoException("无效尾部种子");
+            throw new WhisperCryptoException(WhisperCryptoErrorCode.InvalidHeader);
 
         LexiconAsset asset = GetAsset()
-            ?? throw new WhisperCryptoException("未找到自然口语词库资产 whisper_spoken_v2.bin");
+            ?? throw new WhisperCryptoException(WhisperCryptoErrorCode.InvalidTextEncoding, "未找到自然口语词库资产 whisper_spoken_v2.bin");
 
         int persona = (style.PersonaTokenId() >= PersonaLife && style.PersonaTokenId() <= PersonaBro)
             ? style.PersonaTokenId() : PersonaLife;
@@ -758,7 +758,7 @@ public static class SpokenStegoCodec
         return bits.Count >= 27 ? bits.ToArray() : null;
     }
 
-    public sealed record SpokenDecryptHit(string Plaintext, PassphraseProfile Profile);
+    public readonly record struct SpokenDecryptHit(string Plaintext, PassphraseProfile Profile);
 
     public static SpokenDecryptHit? TryDecryptSpokenMultiCore(
         string spokenText,
