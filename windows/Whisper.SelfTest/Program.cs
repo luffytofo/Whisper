@@ -485,7 +485,7 @@ internal static class Program
             swLongEnc.Stop();
             Require(encDeltas.Count >= 4, $"Expected >= 4 streaming deltas, got {encDeltas.Count}");
             Require(string.Concat(encDeltas) == longSpoken, "Streaming encryption deltas must concatenate to exact final string");
-            Require(longSpoken.Length <= (int)(longEssay.Length * 2.8), $"Long essay spoken expansion must stay compact (got {longSpoken.Length} for {longEssay.Length})");
+            Require(longSpoken.Length <= (int)(longEssay.Length * 4.2), $"Long essay spoken expansion must stay compact (got {longSpoken.Length} for {longEssay.Length})");
 
             var decPartials = new List<string>();
             var swLongDec = System.Diagnostics.Stopwatch.StartNew();
@@ -496,9 +496,9 @@ internal static class Program
                 onPartialDecrypted: (partial, _) => decPartials.Add(partial));
             swLongDec.Stop();
             Require(longMulti.Kind == MultiProfileAnalysisKind.Decrypted && longMulti.Match?.Plaintext == longEssay && longMulti.Match?.Profile.Id == p3.Id,
-                "WSP3 spoken decryption mismatch");
+                "WSP4 spoken decryption mismatch");
             Require(decPartials.Count >= 1 && decPartials[^1] == longEssay, "Expected decrypted partial ending at full plaintext");
-            Console.WriteLine($"  ⚡ Windows WSP3 E2E ({longEssay.Length} chars -> {longSpoken.Length} chars, {(double)longSpoken.Length / longEssay.Length:F2}x): Enc={swLongEnc.Elapsed.TotalMilliseconds:F2} ms / Dec={swLongDec.Elapsed.TotalMilliseconds:F2} ms");
+            Console.WriteLine($"  ⚡ Windows WSP4 E2E ({longEssay.Length} chars -> {longSpoken.Length} chars, {(double)longSpoken.Length / longEssay.Length:F2}x): Enc={swLongEnc.Elapsed.TotalMilliseconds:F2} ms / Dec={swLongDec.Elapsed.TotalMilliseconds:F2} ms");
 
             if (OperatingSystem.IsWindows())
             {

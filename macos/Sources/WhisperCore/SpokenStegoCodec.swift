@@ -1,16 +1,15 @@
 import Foundation
 import CryptoKit
 
-/// Whisper v2.2 Lightweight High-Density Semantic-Aligned Spoken Steganography (`WSP3`):
-/// 1. Optimal DP lossless compressor over frozen `whisper_spoken_v2.bin` (~42 KB) + `HanziCodec` 4096-Hanzi table:
+/// Whisper v2.3 Single-Topic Coherent Colloquial Steganography (`WSP4`):
+/// 1. Optimal DP lossless compressor over frozen `whisper_spoken_v2.bin` (~39 KB) + `HanziCodec` 4096-Hanzi table:
 ///    TOP64 functional chars (8b), T0 top-128 phrases (9b), T1 2,048 common Chinese words (13b),
 ///    T2 512 common chars (12b), T3 4,096 Hanzi (16b), BCD digit runs (~3.4b/digit), Alnum64 runs (6b/char),
 ///    universal raw UTF-8 fallback, and 7-bit self-delimiting `<EOS>`.
 /// 2. Compact 20-bit Misuse-Resistant `ChaCha20-SIV` (`14-bit HMAC-SHA256 SIV` + `6-bit whitened salt`)
 ///    with full `64 MiB Argon2id` master-key security and RFC 8439 ChaCha20 keystream encryption.
-/// 3. 8-Sub-Bucket 100% real curated 2-char spoken word stream (`32 bits` per 8-char clause = `4.00 bits/char`,
-///    strictly 100% visible standard Chinese characters & commas/spaces, zero invisible characters,
-///    zero synthetic gibberish words, and `< 1 ms` runtime).
+/// 3. 8-Scenario zero-clash single-topic colloquial narrative (`[起因6字][感受6字][顺带6字][收尾5字]` = 26 chars / 70 bits),
+///    strictly 100% visible standard Chinese characters & punctuation, zero invisible characters, and `< 1 ms` runtime.
 public enum SpokenStegoCodec {
     public static let personaLife: Int32 = 4
     public static let personaTech: Int32 = 5
@@ -50,20 +49,38 @@ public enum SpokenStegoCodec {
         let t2Map: [Character: Int]
         let t3Map: [Character: Int]
 
-        let slot0: [String] // [256]
-        let verbs: [[String]] // [8][128]
-        let nouns: [[String]] // [8][128]
-        let evals: [[String]] // [8][128]
+        let lead: [String]      // [128]
+        let deg: [String]       // [8]
+        let part: [String]      // [8]
+        let conn3: [String]     // [16]
+        let closeLead: [String] // [32]
+        let closeAct: [String]  // [64]
 
-        let slot0Map: [String: Int]
-        let verbMaps: [[String: Int]]
-        let evalMaps: [[String: Int]]
-        let nounGlobalMap: [String: (bucket: Int, index: Int)]
+        let v1: [[String]]      // [8][32]
+        let item1: [[String]]   // [8][128]
+        let c2: [[String]]      // [8][16]
+        let eval1: [[String]]   // [8][64]
+        let v3: [[String]]      // [8][32]
+        let item2: [[String]]   // [8][64]
+
+        let leadMap: [String: Int]
+        let degMap: [String: Int]
+        let partMap: [String: Int]
+        let conn3Map: [String: Int]
+        let closeLeadMap: [String: Int]
+        let closeActMap: [String: Int]
+
+        let v1Maps: [[String: Int]]
+        let item1GlobalMap: [String: (scenario: Int, index: Int)]
+        let c2Maps: [[String: Int]]
+        let eval1Maps: [[String: Int]]
+        let v3Maps: [[String: Int]]
+        let item2Maps: [[String: Int]]
 
         init?(data: Data) {
             guard data.count >= 28 else { return nil }
             let bytes = Array(data)
-            guard bytes[0] == 0x57 && bytes[1] == 0x53 && bytes[2] == 0x50 && bytes[3] == 0x33 else {
+            guard bytes[0] == 0x57 && bytes[1] == 0x53 && bytes[2] == 0x50 && bytes[3] == 0x34 else {
                 return nil
             }
             var off = 4
@@ -76,12 +93,12 @@ public enum SpokenStegoCodec {
                 off += 4
                 return Int(v)
             }
-            guard let version = readU32(), version == 3,
+            guard let version = readU32(), version == 4,
                   let t0Count = readU32(), t0Count == 128,
                   let t1Count = readU32(), t1Count == 2048,
                   let top64Count = readU32(), top64Count == 64,
                   let t2Count = readU32(), t2Count == 512,
-                  let slot0Count = readU32(), slot0Count == 256 else {
+                  let leadCount = readU32(), leadCount == 128 else {
                 return nil
             }
 
@@ -104,20 +121,30 @@ public enum SpokenStegoCodec {
                   let t1List = readStrList(t1Count),
                   let top64Strs = readStrList(top64Count),
                   let t2Strs = readStrList(t2Count),
-                  let slot0List = readStrList(slot0Count) else {
+                  let leadList = readStrList(leadCount),
+                  let degList = readStrList(8),
+                  let partList = readStrList(8),
+                  let conn3List = readStrList(16),
+                  let closeLeadList = readStrList(32),
+                  let closeActList = readStrList(64) else {
                 return nil
             }
 
-            var vBuckets: [[String]] = []
-            var nBuckets: [[String]] = []
-            var eBuckets: [[String]] = []
+            var v1B: [[String]] = []
+            var item1B: [[String]] = []
+            var c2B: [[String]] = []
+            var eval1B: [[String]] = []
+            var v3B: [[String]] = []
+            var item2B: [[String]] = []
             for _ in 0..<8 {
-                guard let vb = readStrList(128),
-                      let nb = readStrList(128),
-                      let eb = readStrList(128) else { return nil }
-                vBuckets.append(vb)
-                nBuckets.append(nb)
-                eBuckets.append(eb)
+                guard let sv1 = readStrList(32),
+                      let si1 = readStrList(128),
+                      let sc2 = readStrList(16),
+                      let se1 = readStrList(64),
+                      let sv3 = readStrList(32),
+                      let si2 = readStrList(64) else { return nil }
+                v1B.append(sv1); item1B.append(si1); c2B.append(sc2)
+                eval1B.append(se1); v3B.append(sv3); item2B.append(si2)
             }
 
             self.t0 = t0List
@@ -129,47 +156,48 @@ public enum SpokenStegoCodec {
                 return nil
             }
 
-            var m0: [String: Int] = [:]; m0.reserveCapacity(128)
-            for (i, w) in t0List.enumerated() { m0[w] = i }
-            var m1: [String: Int] = [:]; m1.reserveCapacity(2048)
-            for (i, w) in t1List.enumerated() { m1[w] = i }
+            func makeMap(_ arr: [String]) -> [String: Int] {
+                var m: [String: Int] = [:]; m.reserveCapacity(arr.count)
+                for (i, w) in arr.enumerated() { m[w] = i }
+                return m
+            }
+
+            self.t0Map = makeMap(t0List)
+            self.t1Map = makeMap(t1List)
             var m64: [Character: Int] = [:]; m64.reserveCapacity(64)
             for (i, c) in self.top64.enumerated() { m64[c] = i }
             var m2: [Character: Int] = [:]; m2.reserveCapacity(512)
             for (i, c) in self.t2.enumerated() { m2[c] = i }
             var m3: [Character: Int] = [:]; m3.reserveCapacity(4096)
             for (i, c) in self.t3.enumerated() { m3[c] = i }
-
-            self.t0Map = m0
-            self.t1Map = m1
             self.top64Map = m64
             self.t2Map = m2
             self.t3Map = m3
 
-            self.slot0 = slot0List
-            self.verbs = vBuckets
-            self.nouns = nBuckets
-            self.evals = eBuckets
+            self.lead = leadList; self.deg = degList; self.part = partList
+            self.conn3 = conn3List; self.closeLead = closeLeadList; self.closeAct = closeActList
+            self.v1 = v1B; self.item1 = item1B; self.c2 = c2B
+            self.eval1 = eval1B; self.v3 = v3B; self.item2 = item2B
 
-            var ms0: [String: Int] = [:]; ms0.reserveCapacity(256)
-            for (i, w) in slot0List.enumerated() { ms0[w] = i }
-            var vms: [[String: Int]] = []
-            var ems: [[String: Int]] = []
-            var ngm: [String: (bucket: Int, index: Int)] = [:]
-            ngm.reserveCapacity(1024)
-            for b in 0..<8 {
-                var vm: [String: Int] = [:]; vm.reserveCapacity(128)
-                for (i, w) in vBuckets[b].enumerated() { vm[w] = i }
-                vms.append(vm)
-                var em: [String: Int] = [:]; em.reserveCapacity(128)
-                for (i, w) in eBuckets[b].enumerated() { em[w] = i }
-                ems.append(em)
-                for (i, w) in nBuckets[b].enumerated() { ngm[w] = (b, i) }
+            self.leadMap = makeMap(leadList)
+            self.degMap = makeMap(degList)
+            self.partMap = makeMap(partList)
+            self.conn3Map = makeMap(conn3List)
+            self.closeLeadMap = makeMap(closeLeadList)
+            self.closeActMap = makeMap(closeActList)
+
+            self.v1Maps = v1B.map(makeMap)
+            self.c2Maps = c2B.map(makeMap)
+            self.eval1Maps = eval1B.map(makeMap)
+            self.v3Maps = v3B.map(makeMap)
+            self.item2Maps = item2B.map(makeMap)
+
+            var i1g: [String: (scenario: Int, index: Int)] = [:]
+            i1g.reserveCapacity(1024)
+            for s in 0..<8 {
+                for (i, w) in item1B[s].enumerated() { i1g[w] = (s, i) }
             }
-            self.slot0Map = ms0
-            self.verbMaps = vms
-            self.evalMaps = ems
-            self.nounGlobalMap = ngm
+            self.item1GlobalMap = i1g
         }
     }
 
@@ -483,15 +511,7 @@ public enum SpokenStegoCodec {
 
     // MARK: - Persona Masks & Spoken Word-Stream Encoding / Decoding
 
-    private static func personaSlot0Mask(_ persona: Int32) -> Int {
-        switch persona {
-        case personaTech: return 0x55
-        case personaBro:  return 0xAA
-        default:          return 0x00
-        }
-    }
-
-    private static func personaEvalMask(_ persona: Int32) -> Int {
+    private static func personaLeadMask(_ persona: Int32) -> Int {
         switch persona {
         case personaTech: return 0x2A
         case personaBro:  return 0x55
@@ -499,7 +519,15 @@ public enum SpokenStegoCodec {
         }
     }
 
-    private static func personaBucketXor(_ persona: Int32) -> Int {
+    private static func personaEvalMask(_ persona: Int32) -> Int {
+        switch persona {
+        case personaTech: return 0x15
+        case personaBro:  return 0x2A
+        default:          return 0x00
+        }
+    }
+
+    private static func personaScenarioXor(_ persona: Int32) -> Int {
         switch persona {
         case personaTech: return 5
         case personaBro:  return 3
@@ -601,58 +629,73 @@ public enum SpokenStegoCodec {
             return v
         }
 
-        let sMask = personaSlot0Mask(persona)
+        let lMask = personaLeadMask(persona)
         let eMask = personaEvalMask(persona)
-        let bXor = personaBucketXor(persona)
+        let sXor = personaScenarioXor(persona)
         var result = ""
-        result.reserveCapacity((bits.count / 3) + 16)
-        var clauseCount = 0
+        result.reserveCapacity((bits.count / 2) + 16)
+        var paraIdx = 0
+
+        func emitDelta(_ delta: String) {
+            result.append(delta)
+            onDelta?(delta)
+        }
 
         while pos < bits.count {
-            var delta = ""
-            if clauseCount > 0 {
-                let sepBit = take(1)
-                delta.append(sepBit == 0 ? "，" : " ")
-                if pos >= bits.count {
-                    let ie = take(7) ^ eMask
-                    delta.append(asset.evals[0][ie])
-                    result.append(delta)
-                    onDelta?(delta)
+            var leadSep = ""
+            if paraIdx > 0 {
+                let sep = take(1)
+                leadSep = (sep == 0 ? "。" : "，")
+                if pos >= bits.count || (bits.count - pos) <= 14 {
+                    let cl = take(5)
+                    let ca = take(6) ^ eMask
+                    let pt = take(3)
+                    emitDelta(leadSep + asset.closeLead[cl] + asset.closeAct[ca] + asset.part[pt])
                     break
                 }
             }
 
-            let rem = bits.count - pos
-            if rem <= 7 {
-                let ie = take(7) ^ eMask
-                delta.append(asset.evals[0][ie])
-            } else if rem <= 15 {
-                let i0 = take(8) ^ sMask
-                let ie = take(7) ^ eMask
-                delta.append(asset.slot0[i0])
-                delta.append(asset.evals[0][ie])
-            } else if rem <= 25 {
-                let i0 = take(8) ^ sMask
-                let bIdx = take(3) ^ bXor
-                let iv = take(7)
-                let inoun = take(7)
-                delta.append(asset.slot0[i0])
-                delta.append(asset.verbs[bIdx][iv])
-                delta.append(asset.nouns[bIdx][inoun])
-            } else {
-                let i0 = take(8) ^ sMask
-                let bIdx = take(3) ^ bXor
-                let iv = take(7)
-                let inoun = take(7)
-                let ie = take(7) ^ eMask
-                delta.append(asset.slot0[i0])
-                delta.append(asset.verbs[bIdx][iv])
-                delta.append(asset.nouns[bIdx][inoun])
-                delta.append(asset.evals[bIdx][ie])
+            // Beat 1 (6 chars = 22 bits): LEAD(7) + SCENARIO(3) + V1(5) + ITEM1(7)
+            let li = take(7) ^ lMask
+            let si = take(3) ^ sXor
+            let v1i = take(5)
+            let it1i = take(7)
+            emitDelta(leadSep + asset.lead[li] + asset.v1[si][v1i] + asset.item1[si][it1i])
+
+            if pos >= bits.count { break }
+            // Beat 2 (6 chars = 16 bits + 1b sep)
+            let sep2 = (take(1) == 0 ? "，" : " ")
+            let c2i = take(4)
+            let di = take(3)
+            let e1i = take(6) ^ eMask
+            let p1i = take(3)
+            emitDelta(sep2 + asset.c2[si][c2i] + asset.deg[di] + asset.eval1[si][e1i] + asset.part[p1i])
+
+            if pos >= bits.count { break }
+            let rem3 = bits.count - pos
+            let sep3 = (take(1) == 0 ? "，" : " ")
+            if rem3 <= 15 {
+                let cl = take(5)
+                let ca = take(6) ^ eMask
+                let pt = take(3)
+                emitDelta(sep3 + asset.closeLead[cl] + asset.closeAct[ca] + asset.part[pt])
+                break
             }
-            result.append(delta)
-            onDelta?(delta)
-            clauseCount += 1
+
+            // Beat 3 (6 chars = 15 bits): CONN3(4) + V3(5) + ITEM2(6)
+            let c3i = take(4)
+            let v3i = take(5)
+            let it2i = take(6)
+            emitDelta(sep3 + asset.conn3[c3i] + asset.v3[si][v3i] + asset.item2[si][it2i])
+
+            if pos >= bits.count { break }
+            // Beat 4 (5 chars = 14 bits + 1b sep)
+            let sep4 = (take(1) == 0 ? "，" : " ")
+            let cl = take(5)
+            let ca = take(6) ^ eMask
+            let pt = take(3)
+            emitDelta(sep4 + asset.closeLead[cl] + asset.closeAct[ca] + asset.part[pt])
+            paraIdx += 1
         }
 
         return result
@@ -668,84 +711,123 @@ public enum SpokenStegoCodec {
         let chars = Array(spokenText)
         guard chars.count >= 6 else { return nil }
 
-        var parts: [String] = []
-        var sepBits: [UInt8] = []
+        var clauses: [String] = []
+        var seps: [Character] = []
         var cur: [Character] = []
         cur.reserveCapacity(8)
 
         for ch in chars {
-            if ch == "，" {
+            if ch == "，" || ch == " " || ch == "。" {
                 if cur.isEmpty { return nil }
-                parts.append(String(cur))
+                clauses.append(String(cur))
                 cur.removeAll(keepingCapacity: true)
-                sepBits.append(0)
-            } else if ch == " " {
-                if cur.isEmpty { return nil }
-                parts.append(String(cur))
-                cur.removeAll(keepingCapacity: true)
-                sepBits.append(1)
+                seps.append(ch)
             } else {
                 cur.append(ch)
             }
         }
         if cur.isEmpty { return nil }
-        parts.append(String(cur))
+        clauses.append(String(cur))
 
-        let sMask = personaSlot0Mask(persona)
+        let lMask = personaLeadMask(persona)
         let eMask = personaEvalMask(persona)
-        let bXor = personaBucketXor(persona)
+        let sXor = personaScenarioXor(persona)
         var bw = BitBuffer()
         bw.bits.reserveCapacity(chars.count * 4 + 16)
 
-        for (idx, part) in parts.enumerated() {
-            if idx > 0 {
-                bw.bits.append(sepBits[idx - 1])
+        var idx = 0
+        var paraIdx = 0
+        while idx < clauses.count {
+            if paraIdx > 0 {
+                let s = seps[idx - 1]
+                if s == "。" { bw.bits.append(0) }
+                else if s == "，" { bw.bits.append(1) }
+                else { return nil }
             }
-            let pChars = Array(part)
-            let len = pChars.count
-            if len == 2 {
-                guard let rawE = asset.evalMaps[0][part] else { return nil }
-                bw.append(UInt64(rawE ^ eMask), count: 7)
-            } else if len == 4 {
-                let w0 = String(pChars[0..<2])
-                let we = String(pChars[2..<4])
-                guard let raw0 = asset.slot0Map[w0], let rawE = asset.evalMaps[0][we] else { return nil }
-                bw.append(UInt64(raw0 ^ sMask), count: 8)
-                bw.append(UInt64(rawE ^ eMask), count: 7)
-            } else if len == 6 {
-                let w0 = String(pChars[0..<2])
-                let w1 = String(pChars[2..<4])
-                let w2 = String(pChars[4..<6])
-                guard let raw0 = asset.slot0Map[w0],
-                      let nounHit = asset.nounGlobalMap[w2],
-                      let iv = asset.verbMaps[nounHit.bucket][w1] else {
-                    return nil
-                }
-                bw.append(UInt64(raw0 ^ sMask), count: 8)
-                bw.append(UInt64(nounHit.bucket ^ bXor), count: 3)
-                bw.append(UInt64(iv), count: 7)
-                bw.append(UInt64(nounHit.index), count: 7)
-            } else if len == 8 {
-                let w0 = String(pChars[0..<2])
-                let w1 = String(pChars[2..<4])
-                let w2 = String(pChars[4..<6])
-                let w3 = String(pChars[6..<8])
-                guard let raw0 = asset.slot0Map[w0],
-                      let nounHit = asset.nounGlobalMap[w2],
-                      let iv = asset.verbMaps[nounHit.bucket][w1],
-                      let rawE = asset.evalMaps[nounHit.bucket][w3] else {
-                    return nil
-                }
-                bw.append(UInt64(raw0 ^ sMask), count: 8)
-                bw.append(UInt64(nounHit.bucket ^ bXor), count: 3)
-                bw.append(UInt64(iv), count: 7)
-                bw.append(UInt64(nounHit.index), count: 7)
-                bw.append(UInt64(rawE ^ eMask), count: 7)
-            } else {
-                return nil
+
+            let c1 = Array(clauses[idx])
+            if c1.count == 5 && paraIdx > 0 {
+                guard let cl = asset.closeLeadMap[String(c1[0..<2])],
+                      let ca = asset.closeActMap[String(c1[2..<4])],
+                      let pt = asset.partMap[String(c1[4..<5])] else { return nil }
+                bw.append(UInt64(cl), count: 5)
+                bw.append(UInt64(ca ^ eMask), count: 6)
+                bw.append(UInt64(pt), count: 3)
+                idx += 1
+                break
             }
+
+            // Beat 1 (6 chars)
+            guard c1.count == 6,
+                  let li = asset.leadMap[String(c1[0..<2])],
+                  let hit = asset.item1GlobalMap[String(c1[4..<6])],
+                  let v1i = asset.v1Maps[hit.scenario][String(c1[2..<4])] else { return nil }
+            let si = hit.scenario
+            bw.append(UInt64(li ^ lMask), count: 7)
+            bw.append(UInt64(si ^ sXor), count: 3)
+            bw.append(UInt64(v1i), count: 5)
+            bw.append(UInt64(hit.index), count: 7)
+            idx += 1
+            if idx >= clauses.count { break }
+
+            // Beat 2 (6 chars)
+            let sep2 = seps[idx - 1]
+            if sep2 != "，" && sep2 != " " { return nil }
+            bw.bits.append(sep2 == "，" ? 0 : 1)
+            let c2 = Array(clauses[idx])
+            guard c2.count == 6,
+                  let c2i = asset.c2Maps[si][String(c2[0..<2])],
+                  let di = asset.degMap[String(c2[2..<3])],
+                  let e1i = asset.eval1Maps[si][String(c2[3..<5])],
+                  let p1i = asset.partMap[String(c2[5..<6])] else { return nil }
+            bw.append(UInt64(c2i), count: 4)
+            bw.append(UInt64(di), count: 3)
+            bw.append(UInt64(e1i ^ eMask), count: 6)
+            bw.append(UInt64(p1i), count: 3)
+            idx += 1
+            if idx >= clauses.count { break }
+
+            // Next: Beat 4 (5 chars) OR Beat 3 (6 chars)
+            let sep3 = seps[idx - 1]
+            if sep3 != "，" && sep3 != " " { return nil }
+            bw.bits.append(sep3 == "，" ? 0 : 1)
+            let c3 = Array(clauses[idx])
+            if c3.count == 5 {
+                guard let cl = asset.closeLeadMap[String(c3[0..<2])],
+                      let ca = asset.closeActMap[String(c3[2..<4])],
+                      let pt = asset.partMap[String(c3[4..<5])] else { return nil }
+                bw.append(UInt64(cl), count: 5)
+                bw.append(UInt64(ca ^ eMask), count: 6)
+                bw.append(UInt64(pt), count: 3)
+                idx += 1
+                break
+            }
+            guard c3.count == 6,
+                  let c3i = asset.conn3Map[String(c3[0..<2])],
+                  let v3i = asset.v3Maps[si][String(c3[2..<4])],
+                  let it2i = asset.item2Maps[si][String(c3[4..<6])] else { return nil }
+            bw.append(UInt64(c3i), count: 4)
+            bw.append(UInt64(v3i), count: 5)
+            bw.append(UInt64(it2i), count: 6)
+            idx += 1
+            if idx >= clauses.count { break }
+
+            // Beat 4 (5 chars)
+            let sep4 = seps[idx - 1]
+            if sep4 != "，" && sep4 != " " { return nil }
+            bw.bits.append(sep4 == "，" ? 0 : 1)
+            let c4 = Array(clauses[idx])
+            guard c4.count == 5,
+                  let cl = asset.closeLeadMap[String(c4[0..<2])],
+                  let ca = asset.closeActMap[String(c4[2..<4])],
+                  let pt = asset.partMap[String(c4[4..<5])] else { return nil }
+            bw.append(UInt64(cl), count: 5)
+            bw.append(UInt64(ca ^ eMask), count: 6)
+            bw.append(UInt64(pt), count: 3)
+            idx += 1
+            paraIdx += 1
         }
-        return bw.bits.count >= 27 ? bw.bits : nil
+        return idx == clauses.count && bw.bits.count >= 27 ? bw.bits : nil
     }
 
     public static func tryDecryptSpokenMultiCore(

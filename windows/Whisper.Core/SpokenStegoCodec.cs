@@ -6,7 +6,7 @@ using System.Text;
 namespace Whisper.Core;
 
 /// <summary>
-/// Whisper v2.2 Lightweight High-Density Semantic-Aligned Spoken Steganography (<c>WSP3</c>).
+/// Whisper v2.3 Single-Topic Coherent Colloquial Steganography (<c>WSP4</c>).
 /// Bit-for-bit compatible with macOS <c>SpokenStegoCodec.swift</c>.
 /// </summary>
 public static class SpokenStegoCodec
@@ -56,27 +56,52 @@ public static class SpokenStegoCodec
         public readonly Dictionary<int, int> T2Map;
         public readonly Dictionary<int, int> T3Map;
 
-        public readonly string[] Slot0;
-        public readonly string[][] Verbs;
-        public readonly string[][] Nouns;
-        public readonly string[][] Evals;
+        public readonly string[] Lead;
+        public readonly string[] Deg;
+        public readonly string[] Part;
+        public readonly string[] Conn3;
+        public readonly string[] CloseLead;
+        public readonly string[] CloseAct;
 
-        public readonly Dictionary<string, int> Slot0Map;
-        public readonly Dictionary<string, int>[] VerbMaps;
-        public readonly Dictionary<string, int>[] EvalMaps;
-        public readonly Dictionary<string, (int Bucket, int Index)> NounGlobalMap;
+        public readonly string[][] V1;
+        public readonly string[][] Item1;
+        public readonly string[][] C2;
+        public readonly string[][] Eval1;
+        public readonly string[][] V3;
+        public readonly string[][] Item2;
+
+        public readonly Dictionary<string, int> LeadMap;
+        public readonly Dictionary<string, int> DegMap;
+        public readonly Dictionary<string, int> PartMap;
+        public readonly Dictionary<string, int> Conn3Map;
+        public readonly Dictionary<string, int> CloseLeadMap;
+        public readonly Dictionary<string, int> CloseActMap;
+
+        public readonly Dictionary<string, int>[] V1Maps;
+        public readonly Dictionary<string, (int Scenario, int Index)> Item1GlobalMap;
+        public readonly Dictionary<string, int>[] C2Maps;
+        public readonly Dictionary<string, int>[] Eval1Maps;
+        public readonly Dictionary<string, int>[] V3Maps;
+        public readonly Dictionary<string, int>[] Item2Maps;
+
+        private static Dictionary<string, int> MakeMap(string[] arr)
+        {
+            var m = new Dictionary<string, int>(arr.Length, StringComparer.Ordinal);
+            for (int i = 0; i < arr.Length; i++) m[arr[i]] = i;
+            return m;
+        }
 
         private LexiconAsset(
             string[] t0, string[] t1, Rune[] top64, Rune[] t2, Rune[] t3,
-            string[] slot0, string[][] verbs, string[][] nouns, string[][] evals)
+            string[] lead, string[] deg, string[] part, string[] conn3, string[] closeLead, string[] closeAct,
+            string[][] v1, string[][] item1, string[][] c2, string[][] eval1, string[][] v3, string[][] item2)
         {
             T0 = t0; T1 = t1; Top64 = top64; T2 = t2; T3 = t3;
-            Slot0 = slot0; Verbs = verbs; Nouns = nouns; Evals = evals;
+            Lead = lead; Deg = deg; Part = part; Conn3 = conn3; CloseLead = closeLead; CloseAct = closeAct;
+            V1 = v1; Item1 = item1; C2 = c2; Eval1 = eval1; V3 = v3; Item2 = item2;
 
-            T0Map = new Dictionary<string, int>(t0.Length, StringComparer.Ordinal);
-            for (int i = 0; i < t0.Length; i++) T0Map[t0[i]] = i;
-            T1Map = new Dictionary<string, int>(t1.Length, StringComparer.Ordinal);
-            for (int i = 0; i < t1.Length; i++) T1Map[t1[i]] = i;
+            T0Map = MakeMap(t0);
+            T1Map = MakeMap(t1);
             Top64Map = new Dictionary<int, int>(64);
             for (int i = 0; i < top64.Length; i++) Top64Map[top64[i].Value] = i;
             T2Map = new Dictionary<int, int>(512);
@@ -84,28 +109,34 @@ public static class SpokenStegoCodec
             T3Map = new Dictionary<int, int>(4096);
             for (int i = 0; i < t3.Length; i++) T3Map[t3[i].Value] = i;
 
-            Slot0Map = new Dictionary<string, int>(256, StringComparer.Ordinal);
-            for (int i = 0; i < slot0.Length; i++) Slot0Map[slot0[i]] = i;
+            LeadMap = MakeMap(lead);
+            DegMap = MakeMap(deg);
+            PartMap = MakeMap(part);
+            Conn3Map = MakeMap(conn3);
+            CloseLeadMap = MakeMap(closeLead);
+            CloseActMap = MakeMap(closeAct);
 
-            VerbMaps = new Dictionary<string, int>[8];
-            EvalMaps = new Dictionary<string, int>[8];
-            NounGlobalMap = new Dictionary<string, (int, int)>(1024, StringComparer.Ordinal);
-            for (int b = 0; b < 8; b++)
+            V1Maps = new Dictionary<string, int>[8];
+            C2Maps = new Dictionary<string, int>[8];
+            Eval1Maps = new Dictionary<string, int>[8];
+            V3Maps = new Dictionary<string, int>[8];
+            Item2Maps = new Dictionary<string, int>[8];
+            Item1GlobalMap = new Dictionary<string, (int, int)>(1024, StringComparer.Ordinal);
+            for (int s = 0; s < 8; s++)
             {
-                var vm = new Dictionary<string, int>(128, StringComparer.Ordinal);
-                for (int i = 0; i < verbs[b].Length; i++) vm[verbs[b][i]] = i;
-                VerbMaps[b] = vm;
-                var em = new Dictionary<string, int>(128, StringComparer.Ordinal);
-                for (int i = 0; i < evals[b].Length; i++) em[evals[b][i]] = i;
-                EvalMaps[b] = em;
-                for (int i = 0; i < nouns[b].Length; i++) NounGlobalMap[nouns[b][i]] = (b, i);
+                V1Maps[s] = MakeMap(v1[s]);
+                C2Maps[s] = MakeMap(c2[s]);
+                Eval1Maps[s] = MakeMap(eval1[s]);
+                V3Maps[s] = MakeMap(v3[s]);
+                Item2Maps[s] = MakeMap(item2[s]);
+                for (int i = 0; i < item1[s].Length; i++) Item1GlobalMap[item1[s][i]] = (s, i);
             }
         }
 
         public static LexiconAsset? Load(byte[] bytes)
         {
             if (bytes.Length < 28) return null;
-            if (bytes[0] != 0x57 || bytes[1] != 0x53 || bytes[2] != 0x50 || bytes[3] != 0x33) return null;
+            if (bytes[0] != 0x57 || bytes[1] != 0x53 || bytes[2] != 0x50 || bytes[3] != 0x34) return null;
 
             int off = 4;
             int ReadU32()
@@ -120,9 +151,9 @@ public static class SpokenStegoCodec
             int t1Count = ReadU32();
             int top64Count = ReadU32();
             int t2Count = ReadU32();
-            int slot0Count = ReadU32();
-            if (version != 3 || t0Count != 128 || t1Count != 2048 || top64Count != 64 ||
-                t2Count != 512 || slot0Count != 256)
+            int leadCount = ReadU32();
+            if (version != 4 || t0Count != 128 || t1Count != 2048 || top64Count != 64 ||
+                t2Count != 512 || leadCount != 128)
             {
                 return null;
             }
@@ -145,24 +176,34 @@ public static class SpokenStegoCodec
             string[]? t1 = ReadStrList(t1Count);
             string[]? top64Strs = ReadStrList(top64Count);
             string[]? t2Strs = ReadStrList(t2Count);
-            string[]? slot0 = ReadStrList(slot0Count);
-            if (t0 is null || t1 is null || top64Strs is null || t2Strs is null || slot0 is null)
+            string[]? lead = ReadStrList(leadCount);
+            string[]? deg = ReadStrList(8);
+            string[]? part = ReadStrList(8);
+            string[]? conn3 = ReadStrList(16);
+            string[]? closeLead = ReadStrList(32);
+            string[]? closeAct = ReadStrList(64);
+            if (t0 is null || t1 is null || top64Strs is null || t2Strs is null ||
+                lead is null || deg is null || part is null || conn3 is null || closeLead is null || closeAct is null)
             {
                 return null;
             }
 
-            var verbs = new string[8][];
-            var nouns = new string[8][];
-            var evals = new string[8][];
-            for (int b = 0; b < 8; b++)
+            var v1 = new string[8][];
+            var item1 = new string[8][];
+            var c2 = new string[8][];
+            var eval1 = new string[8][];
+            var v3 = new string[8][];
+            var item2 = new string[8][];
+            for (int s = 0; s < 8; s++)
             {
-                string[]? vb = ReadStrList(128);
-                string[]? nb = ReadStrList(128);
-                string[]? eb = ReadStrList(128);
-                if (vb is null || nb is null || eb is null) return null;
-                verbs[b] = vb;
-                nouns[b] = nb;
-                evals[b] = eb;
+                string[]? sv1 = ReadStrList(32);
+                string[]? si1 = ReadStrList(128);
+                string[]? sc2 = ReadStrList(16);
+                string[]? se1 = ReadStrList(64);
+                string[]? sv3 = ReadStrList(32);
+                string[]? si2 = ReadStrList(64);
+                if (sv1 is null || si1 is null || sc2 is null || se1 is null || sv3 is null || si2 is null) return null;
+                v1[s] = sv1; item1[s] = si1; c2[s] = sc2; eval1[s] = se1; v3[s] = sv3; item2[s] = si2;
             }
 
             var top64 = new Rune[64];
@@ -172,7 +213,7 @@ public static class SpokenStegoCodec
             Rune[] t3 = HanziCodec.Vocabulary;
             if (t3.Length != 4096) return null;
 
-            return new LexiconAsset(t0, t1, top64, t2, t3, slot0, verbs, nouns, evals);
+            return new LexiconAsset(t0, t1, top64, t2, t3, lead, deg, part, conn3, closeLead, closeAct, v1, item1, c2, eval1, v3, item2);
         }
     }
 
@@ -519,21 +560,21 @@ public static class SpokenStegoCodec
         }
     }
 
-    private static int PersonaSlot0Mask(int persona) => persona switch
-    {
-        PersonaTech => 0x55,
-        PersonaBro => 0xAA,
-        _ => 0x00
-    };
-
-    private static int PersonaEvalMask(int persona) => persona switch
+    private static int PersonaLeadMask(int persona) => persona switch
     {
         PersonaTech => 0x2A,
         PersonaBro => 0x55,
         _ => 0x00
     };
 
-    private static int PersonaBucketXor(int persona) => persona switch
+    private static int PersonaEvalMask(int persona) => persona switch
+    {
+        PersonaTech => 0x15,
+        PersonaBro => 0x2A,
+        _ => 0x00
+    };
+
+    private static int PersonaScenarioXor(int persona) => persona switch
     {
         PersonaTech => 5,
         PersonaBro => 3,
@@ -621,63 +662,77 @@ public static class SpokenStegoCodec
             return v;
         }
 
-        int sMask = PersonaSlot0Mask(persona);
+        int lMask = PersonaLeadMask(persona);
         int eMask = PersonaEvalMask(persona);
-        int bXor = PersonaBucketXor(persona);
-        var result = new StringBuilder((bits.Length / 3) + 16);
-        int clauseCount = 0;
+        int sXor = PersonaScenarioXor(persona);
+        var result = new StringBuilder((bits.Length / 2) + 16);
+        int paraIdx = 0;
+
+        void EmitDelta(string d)
+        {
+            result.Append(d);
+            onDelta?.Invoke(d);
+        }
 
         while (pos < bits.Length)
         {
-            var delta = new StringBuilder(10);
-            if (clauseCount > 0)
+            string leadSep = "";
+            if (paraIdx > 0)
             {
-                int sepBit = Take(1);
-                delta.Append(sepBit == 0 ? '，' : ' ');
-                if (pos >= bits.Length)
+                int sep = Take(1);
+                leadSep = sep == 0 ? "。" : "，";
+                if (pos >= bits.Length || (bits.Length - pos) <= 14)
                 {
-                    int ie = Take(7) ^ eMask;
-                    delta.Append(asset.Evals[0][ie]);
-                    string ds = delta.ToString();
-                    result.Append(ds);
-                    onDelta?.Invoke(ds);
+                    int cl = Take(5);
+                    int ca = Take(6) ^ eMask;
+                    int pt = Take(3);
+                    EmitDelta(leadSep + asset.CloseLead[cl] + asset.CloseAct[ca] + asset.Part[pt]);
                     break;
                 }
             }
 
-            int rem = bits.Length - pos;
-            if (rem <= 7)
+            // Beat 1 (6 chars = 22 bits): LEAD(7) + SCENARIO(3) + V1(5) + ITEM1(7)
+            int li = Take(7) ^ lMask;
+            int si = Take(3) ^ sXor;
+            int v1i = Take(5);
+            int it1i = Take(7);
+            EmitDelta(leadSep + asset.Lead[li] + asset.V1[si][v1i] + asset.Item1[si][it1i]);
+
+            if (pos >= bits.Length) break;
+            // Beat 2 (6 chars = 16 bits + 1b sep)
+            string sep2 = Take(1) == 0 ? "，" : " ";
+            int c2i = Take(4);
+            int di = Take(3);
+            int e1i = Take(6) ^ eMask;
+            int p1i = Take(3);
+            EmitDelta(sep2 + asset.C2[si][c2i] + asset.Deg[di] + asset.Eval1[si][e1i] + asset.Part[p1i]);
+
+            if (pos >= bits.Length) break;
+            int rem3 = bits.Length - pos;
+            string sep3 = Take(1) == 0 ? "，" : " ";
+            if (rem3 <= 15)
             {
-                delta.Append(asset.Evals[0][Take(7) ^ eMask]);
-            }
-            else if (rem <= 15)
-            {
-                int i0 = Take(8) ^ sMask;
-                int ie = Take(7) ^ eMask;
-                delta.Append(asset.Slot0[i0]).Append(asset.Evals[0][ie]);
-            }
-            else if (rem <= 25)
-            {
-                int i0 = Take(8) ^ sMask;
-                int bIdx = Take(3) ^ bXor;
-                int iv = Take(7);
-                int inoun = Take(7);
-                delta.Append(asset.Slot0[i0]).Append(asset.Verbs[bIdx][iv]).Append(asset.Nouns[bIdx][inoun]);
-            }
-            else
-            {
-                int i0 = Take(8) ^ sMask;
-                int bIdx = Take(3) ^ bXor;
-                int iv = Take(7);
-                int inoun = Take(7);
-                int ie = Take(7) ^ eMask;
-                delta.Append(asset.Slot0[i0]).Append(asset.Verbs[bIdx][iv]).Append(asset.Nouns[bIdx][inoun]).Append(asset.Evals[bIdx][ie]);
+                int cl = Take(5);
+                int ca = Take(6) ^ eMask;
+                int pt = Take(3);
+                EmitDelta(sep3 + asset.CloseLead[cl] + asset.CloseAct[ca] + asset.Part[pt]);
+                break;
             }
 
-            string deltaStr = delta.ToString();
-            result.Append(deltaStr);
-            onDelta?.Invoke(deltaStr);
-            clauseCount++;
+            // Beat 3 (6 chars = 15 bits): CONN3(4) + V3(5) + ITEM2(6)
+            int c3i = Take(4);
+            int v3i = Take(5);
+            int it2i = Take(6);
+            EmitDelta(sep3 + asset.Conn3[c3i] + asset.V3[si][v3i] + asset.Item2[si][it2i]);
+
+            if (pos >= bits.Length) break;
+            // Beat 4 (5 chars = 14 bits + 1b sep)
+            string sep4 = Take(1) == 0 ? "，" : " ";
+            int cl4 = Take(5);
+            int ca4 = Take(6) ^ eMask;
+            int pt4 = Take(3);
+            EmitDelta(sep4 + asset.CloseLead[cl4] + asset.CloseAct[ca4] + asset.Part[pt4]);
+            paraIdx++;
         }
 
         return result.ToString();
@@ -689,25 +744,18 @@ public static class SpokenStegoCodec
     {
         if (spokenText.Length < 6) return null;
 
-        var parts = new List<string>();
-        var sepBits = new List<byte>();
+        var clauses = new List<string>();
+        var seps = new List<char>();
         var cur = new StringBuilder(8);
 
         foreach (char ch in spokenText)
         {
-            if (ch == '，')
+            if (ch == '，' || ch == ' ' || ch == '。')
             {
                 if (cur.Length == 0) return null;
-                parts.Add(cur.ToString());
+                clauses.Add(cur.ToString());
                 cur.Clear();
-                sepBits.Add(0);
-            }
-            else if (ch == ' ')
-            {
-                if (cur.Length == 0) return null;
-                parts.Add(cur.ToString());
-                cur.Clear();
-                sepBits.Add(1);
+                seps.Add(ch);
             }
             else
             {
@@ -715,59 +763,111 @@ public static class SpokenStegoCodec
             }
         }
         if (cur.Length == 0) return null;
-        parts.Add(cur.ToString());
+        clauses.Add(cur.ToString());
 
-        int sMask = PersonaSlot0Mask(persona);
+        int lMask = PersonaLeadMask(persona);
         int eMask = PersonaEvalMask(persona);
-        int bXor = PersonaBucketXor(persona);
+        int sXor = PersonaScenarioXor(persona);
         var bits = new List<byte>(spokenText.Length * 4 + 16);
 
-        for (int idx = 0; idx < parts.Count; idx++)
+        int idx = 0;
+        int paraIdx = 0;
+        while (idx < clauses.Count)
         {
-            if (idx > 0) bits.Add(sepBits[idx - 1]);
-            string part = parts[idx];
-            int len = part.Length;
-            if (len == 2)
+            if (paraIdx > 0)
             {
-                if (!asset.EvalMaps[0].TryGetValue(part, out int rawE)) return null;
-                AppendBits(bits, (ulong)(rawE ^ eMask), 7);
+                char s = seps[idx - 1];
+                if (s == '。') bits.Add(0);
+                else if (s == '，') bits.Add(1);
+                else return null;
             }
-            else if (len == 4)
+
+            string c1 = clauses[idx];
+            if (c1.Length == 5 && paraIdx > 0)
             {
-                if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
-                    !asset.EvalMaps[0].TryGetValue(part[2..4], out int rawE)) return null;
-                AppendBits(bits, (ulong)(raw0 ^ sMask), 8);
-                AppendBits(bits, (ulong)(rawE ^ eMask), 7);
+                if (!asset.CloseLeadMap.TryGetValue(c1[..2], out int cl) ||
+                    !asset.CloseActMap.TryGetValue(c1[2..4], out int ca) ||
+                    !asset.PartMap.TryGetValue(c1[4..5], out int pt)) return null;
+                AppendBits(bits, (ulong)cl, 5);
+                AppendBits(bits, (ulong)(ca ^ eMask), 6);
+                AppendBits(bits, (ulong)pt, 3);
+                idx++;
+                break;
             }
-            else if (len == 6)
+
+            // Beat 1 (6 chars)
+            if (c1.Length != 6 ||
+                !asset.LeadMap.TryGetValue(c1[..2], out int li) ||
+                !asset.Item1GlobalMap.TryGetValue(c1[4..6], out var hit) ||
+                !asset.V1Maps[hit.Scenario].TryGetValue(c1[2..4], out int v1i)) return null;
+            int si = hit.Scenario;
+            AppendBits(bits, (ulong)(li ^ lMask), 7);
+            AppendBits(bits, (ulong)(si ^ sXor), 3);
+            AppendBits(bits, (ulong)v1i, 5);
+            AppendBits(bits, (ulong)hit.Index, 7);
+            idx++;
+            if (idx >= clauses.Count) break;
+
+            // Beat 2 (6 chars)
+            char sep2 = seps[idx - 1];
+            if (sep2 != '，' && sep2 != ' ') return null;
+            bits.Add((byte)(sep2 == '，' ? 0 : 1));
+            string c2 = clauses[idx];
+            if (c2.Length != 6 ||
+                !asset.C2Maps[si].TryGetValue(c2[..2], out int c2i) ||
+                !asset.DegMap.TryGetValue(c2[2..3], out int di) ||
+                !asset.Eval1Maps[si].TryGetValue(c2[3..5], out int e1i) ||
+                !asset.PartMap.TryGetValue(c2[5..6], out int p1i)) return null;
+            AppendBits(bits, (ulong)c2i, 4);
+            AppendBits(bits, (ulong)di, 3);
+            AppendBits(bits, (ulong)(e1i ^ eMask), 6);
+            AppendBits(bits, (ulong)p1i, 3);
+            idx++;
+            if (idx >= clauses.Count) break;
+
+            // Next: Beat 4 (5 chars) OR Beat 3 (6 chars)
+            char sep3 = seps[idx - 1];
+            if (sep3 != '，' && sep3 != ' ') return null;
+            bits.Add((byte)(sep3 == '，' ? 0 : 1));
+            string c3 = clauses[idx];
+            if (c3.Length == 5)
             {
-                if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
-                    !asset.NounGlobalMap.TryGetValue(part[4..6], out var nh) ||
-                    !asset.VerbMaps[nh.Bucket].TryGetValue(part[2..4], out int iv)) return null;
-                AppendBits(bits, (ulong)(raw0 ^ sMask), 8);
-                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 3);
-                AppendBits(bits, (ulong)iv, 7);
-                AppendBits(bits, (ulong)nh.Index, 7);
+                if (!asset.CloseLeadMap.TryGetValue(c3[..2], out int cl) ||
+                    !asset.CloseActMap.TryGetValue(c3[2..4], out int ca) ||
+                    !asset.PartMap.TryGetValue(c3[4..5], out int pt)) return null;
+                AppendBits(bits, (ulong)cl, 5);
+                AppendBits(bits, (ulong)(ca ^ eMask), 6);
+                AppendBits(bits, (ulong)pt, 3);
+                idx++;
+                break;
             }
-            else if (len == 8)
-            {
-                if (!asset.Slot0Map.TryGetValue(part[..2], out int raw0) ||
-                    !asset.NounGlobalMap.TryGetValue(part[4..6], out var nh) ||
-                    !asset.VerbMaps[nh.Bucket].TryGetValue(part[2..4], out int iv) ||
-                    !asset.EvalMaps[nh.Bucket].TryGetValue(part[6..8], out int rawE)) return null;
-                AppendBits(bits, (ulong)(raw0 ^ sMask), 8);
-                AppendBits(bits, (ulong)(nh.Bucket ^ bXor), 3);
-                AppendBits(bits, (ulong)iv, 7);
-                AppendBits(bits, (ulong)nh.Index, 7);
-                AppendBits(bits, (ulong)(rawE ^ eMask), 7);
-            }
-            else
-            {
-                return null;
-            }
+            if (c3.Length != 6 ||
+                !asset.Conn3Map.TryGetValue(c3[..2], out int c3i) ||
+                !asset.V3Maps[si].TryGetValue(c3[2..4], out int v3i) ||
+                !asset.Item2Maps[si].TryGetValue(c3[4..6], out int it2i)) return null;
+            AppendBits(bits, (ulong)c3i, 4);
+            AppendBits(bits, (ulong)v3i, 5);
+            AppendBits(bits, (ulong)it2i, 6);
+            idx++;
+            if (idx >= clauses.Count) break;
+
+            // Beat 4 (5 chars)
+            char sep4 = seps[idx - 1];
+            if (sep4 != '，' && sep4 != ' ') return null;
+            bits.Add((byte)(sep4 == '，' ? 0 : 1));
+            string c4 = clauses[idx];
+            if (c4.Length != 5 ||
+                !asset.CloseLeadMap.TryGetValue(c4[..2], out int cl4) ||
+                !asset.CloseActMap.TryGetValue(c4[2..4], out int ca4) ||
+                !asset.PartMap.TryGetValue(c4[4..5], out int pt4)) return null;
+            AppendBits(bits, (ulong)cl4, 5);
+            AppendBits(bits, (ulong)(ca4 ^ eMask), 6);
+            AppendBits(bits, (ulong)pt4, 3);
+            idx++;
+            paraIdx++;
         }
 
-        return bits.Count >= 27 ? bits.ToArray() : null;
+        return idx == clauses.Count && bits.Count >= 27 ? bits.ToArray() : null;
     }
 
     public readonly record struct SpokenDecryptHit(string Plaintext, PassphraseProfile Profile);
